@@ -37,7 +37,7 @@ component Meter inherits Rectangle {
     Label { width: 57px; x: parent.width - 57px; horizontal-alignment: right; font-family: "Consolas"; text: root.signal.text; font-size: 12px; }
 }
 component Plot inherits Panel {
-    background: Theme.bg; clip: true;
+    background: Theme.bg;
     box := Rectangle {
         x: 42px; y: 14px; width: parent.width - 56px; height: parent.height - 40px;
         for tick in Monitor.ticks: Rectangle {
@@ -98,6 +98,7 @@ export component Dashboard inherits Rectangle {
         Meter { x: 18px; y: 44px; width: parent.width - 36px; height: 34px; title: Theme.en ? "Output" : "Saída"; signal: Monitor.output; }
     }
     if Monitor.status: Panel {
+        cache-rendering-hint: true;
         y: (root.graph-height > 0px ? root.graph-height + 24px : 0px) + (Monitor.meters ? 110px : 0px); height: 158px;
         for d[i] in Monitor.devices: Rectangle {
             x: 14px; y: 7px + i * 36px; width: parent.width - 26px; height: 34px;

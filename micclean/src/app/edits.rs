@@ -31,6 +31,9 @@ impl AmaApp {
 
 impl AmaApp {
     pub(super) fn refresh(&mut self) {
+        if self.hidden || self.ui.is_none() {
+            return;
+        }
         let ui = self.window();
         let a = &self.cfg.app;
         let m = ui.global::<Monitor>();
@@ -41,7 +44,8 @@ impl AmaApp {
         m.set_curve(a.show_curve);
         m.set_spectrum(a.show_spectrum);
         if !a.show_spectrum {
-            self.spec.reset();
+            self.spec = None;
+            self.spec_tmp = Vec::new();
             m.set_signal(Default::default());
         }
         let st = self.backend.stats();
@@ -89,7 +93,17 @@ impl AmaApp {
             fields: model(fields),
         };
         if let Some(old) = self.blocks.row_data(i) {
-            if old.id == block.id && old.fields.row_count() == block.fields.row_count() {
+            // Mantém o conteúdo durante o recolhimento, sem reconstruir os controles.
+            if old.id == block.id && !expanded && old.expanded && self.cfg.app.animations {
+                block.fields = old.fields.clone();
+                slint::Timer::single_shot(Duration::from_millis(170), move || {
+                    dispatch(|a| {
+                        if a.blocks.row_data(i).is_some_and(|row| row.id == id as i32 && !row.expanded) {
+                            a.refresh_card(i);
+                        }
+                    })
+                });
+            } else if old.id == block.id && old.fields.row_count() == block.fields.row_count() {
                 for (j, f) in block.fields.iter().enumerate() {
                     old.fields.set_row_data(j, f);
                 }

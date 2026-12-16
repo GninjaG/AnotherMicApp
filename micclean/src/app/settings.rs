@@ -348,7 +348,6 @@ impl AmaApp {
             "lang" => {
                 a.language = if on { "en" } else { "pt" }.into();
                 i18n::set(&a.language);
-                self.sys.set_language();
                 self.apply_hotkeys();
             }
             "auto" => {

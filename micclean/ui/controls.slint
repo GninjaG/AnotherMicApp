@@ -1,5 +1,10 @@
-import { AboutSlint, ComboBox, LineEdit } from "std-widgets.slint";
+import { AboutSlint, LineEdit } from "std-widgets.slint";
 
+export struct Field {
+    kind: string, key: string, label: string, value: float, lo: float, hi: float,
+    decimals: int, unit: string, logarithmic: bool, items: [string], text: string,
+    bands: [float]
+}
 export global Theme {
     in property <bool> motion: true;
     in property <bool> en;
@@ -16,13 +21,10 @@ export global Theme {
     out property <color> warn: #ffb44c;
     out property <color> error: #f05a5a;
     out property <color> ok: #6fc2a0;
+    callback options(Field, int, length, length, length);
     callback act(string, int, float, string);
 }
-export struct Field {
-    kind: string, key: string, label: string, value: float, lo: float, hi: float,
-    decimals: int, unit: string, logarithmic: bool, items: [string], text: string,
-    bands: [float]
-}
+
 export component Label inherits Text {
     color: Theme.ink; font-size: 13px;
     vertical-alignment: center; overflow: elide;
@@ -124,7 +126,26 @@ export component FormRow inherits Rectangle {
         Label { width: min(root.width * 0.39,205px); text: root.field.label; color: Theme.muted; }
         Rectangle {
             if root.field.kind == "toggle": Switch { x: 0; on: root.field.value != 0; hit => {root.send(self.on ? 0 : 1,"");} }
-            if root.field.kind == "choice": ComboBox { width: parent.width; height: 30px; model: root.field.items; current-index: round(root.field.value); selected(s) => {root.send(self.current-index,s);} }
+            if root.field.kind == "choice": Rectangle {
+                height: 30px; background: hit.has-hover ? #40333e : Theme.button; border-radius: 6px;
+                animate background {duration: Theme.speed;}
+                Label { x: 9px; width: parent.width - 32px; text: root.field.items[round(root.field.value)]; }
+                Label { x: parent.width - 21px; width: 19px; text: "▼"; font-size: 10px; }
+                choice := FocusScope {
+                    function expand() {Theme.options(root.field,root.owner,self.absolute-position.x,self.absolute-position.y,self.width);}
+                    key-pressed(e) => {
+                        if e.text == Key.Return || e.text == " " || e.text == Key.DownArrow || e.text == Key.UpArrow {
+                            self.expand();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                hit := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {choice.expand();}
+                }
+            }
             if root.field.kind == "slider": SliderRow { field: root.field; change(v) => {root.send(v,"");} }
             if root.field.kind == "input": LineEdit { width: parent.width; text: root.field.text; edited(s) => {root.send(0,s);} accepted(s) => {if root.field.key == "name" {Theme.act("confirm",-1,0,"");}} }
         }

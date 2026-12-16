@@ -6,15 +6,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 pub enum SysEv {
     Show,
-    Quit,
     Mute,
     Bypass,
-    Preset(String),
+    Tray(i32, i32),
     /// Programa em foco mudou (nome do exe em minúsculas).
     Focus(String),
 }
@@ -58,24 +56,13 @@ pub fn icon_rgba(n: u32) -> Vec<u8> {
     px
 }
 
-pub struct Tray {
-    _icon: TrayIcon,
-    pub mute: CheckMenuItem,
-    pub bypass: CheckMenuItem,
-    presets: Submenu,
-    open: MenuItem,
-    quit: MenuItem,
-    preset_items: Vec<(CheckMenuItem, String)>,
-}
-
 pub struct Sys {
     pub rx: Receiver<SysEv>,
     tx: Sender<SysEv>,
-    pub tray: Option<Tray>,
+    pub tray: Option<TrayIcon>,
     hk: Option<GlobalHotKeyManager>,
     hk_ids: Arc<Mutex<(u32, u32)>>,
     hk_keys: Vec<HotKey>,
-    preset_ids: Option<Arc<Mutex<Vec<(MenuId, String)>>>>,
     pub hwnd: Arc<AtomicIsize>,
     /// Estado `(ativo, parar)` da thread que acompanha o programa em foco.
     focus: Arc<(Mutex<(bool, bool)>, Condvar)>,
@@ -149,7 +136,6 @@ impl Sys {
             hk: GlobalHotKeyManager::new().ok(),
             hk_ids,
             hk_keys: vec![],
-            preset_ids: None,
             hwnd: Default::default(),
             focus,
         }
@@ -167,96 +153,36 @@ impl Sys {
         self.focus.1.notify_all();
     }
 
-    pub fn build_tray(&mut self, presets: &[String], current: &str) {
-        let menu = Menu::new();
-        let open = MenuItem::new("", true, None);
-        let mute = CheckMenuItem::new("", true, false, None);
-        let bypass = CheckMenuItem::new("", true, false, None);
-        let presets_m = Submenu::new("Preset", true);
-        let quit = MenuItem::new("", true, None);
-        let _ = menu.append(&open);
-        let _ = menu.append(&PredefinedMenuItem::separator());
-        let _ = menu.append(&mute);
-        let _ = menu.append(&bypass);
-        let _ = menu.append(&presets_m);
-        let _ = menu.append(&PredefinedMenuItem::separator());
-        let _ = menu.append(&quit);
+    pub fn build_tray(&mut self) {
         let icon = Icon::from_rgba(icon_rgba(32), 32, 32).expect("icon");
-        let Ok(ti) = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
-            .with_tooltip("AMA")
-            .with_icon(icon)
-            .build()
-        else {
+        let Ok(ti) = TrayIconBuilder::new().with_tooltip("AMA").with_icon(icon).build() else {
             log!("bandeja indisponível");
             return;
         };
-        let (oid, mid, bid, qid) = (open.id().clone(), mute.id().clone(), bypass.id().clone(), quit.id().clone());
-        let tx = self.tx.clone();
-        let preset_ids: Arc<Mutex<Vec<(MenuId, String)>>> = Default::default();
-        let hwnd = self.hwnd.clone();
-        let pids = preset_ids.clone();
-        MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-            let ev = if e.id == oid {
-                raise(hwnd.load(Relaxed));
-                Some(SysEv::Show)
-            } else if e.id == mid {
-                Some(SysEv::Mute)
-            } else if e.id == bid {
-                Some(SysEv::Bypass)
-            } else if e.id == qid {
-                Some(SysEv::Quit)
-            } else {
-                pids.lock()
-                    .unwrap()
-                    .iter()
-                    .find(|(i, _)| *i == e.id)
-                    .map(|(_, n)| SysEv::Preset(n.clone()))
-            };
-            if let Some(ev) = ev {
-                let _ = tx.send(ev);
-                super::wake();
-            }
-        }));
         let tx = self.tx.clone();
         let hwnd = self.hwnd.clone();
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
+            let TrayIconEvent::Click {
+                button,
                 button_state: MouseButtonState::Up,
+                position,
                 ..
             } = e
-            {
-                raise(hwnd.load(Relaxed));
-                let _ = tx.send(SysEv::Show);
-                super::wake();
-            }
+            else {
+                return;
+            };
+            let event = match button {
+                MouseButton::Left => {
+                    raise(hwnd.load(Relaxed));
+                    SysEv::Show
+                }
+                MouseButton::Right => SysEv::Tray(position.x as i32, position.y as i32),
+                _ => return,
+            };
+            let _ = tx.send(event);
+            super::wake();
         }));
-        let mut t = Tray {
-            _icon: ti,
-            mute,
-            bypass,
-            presets: presets_m,
-            open,
-            quit,
-            preset_items: vec![],
-        };
-        t.set_texts();
-        t.set_presets(presets, current, &preset_ids);
-        self.preset_ids = Some(preset_ids);
-        self.tray = Some(t);
-    }
-
-    pub fn set_language(&mut self) {
-        if let Some(t) = self.tray.as_mut() {
-            t.set_texts();
-        }
-    }
-
-    pub fn refresh_presets(&mut self, presets: &[String], current: &str) {
-        if let (Some(t), Some(ids)) = (self.tray.as_mut(), self.preset_ids.as_ref()) {
-            t.set_presets(presets, current, ids);
-        }
+        self.tray = Some(ti);
     }
 
     /// (mutar, bypass). Retorna erro legível se algum atalho não registrou.
@@ -299,29 +225,6 @@ impl Sys {
         }
         *self.hk_ids.lock().unwrap() = ids;
         if err.is_empty() { Ok(()) } else { Err(err.join("; ")) }
-    }
-}
-
-impl Tray {
-    fn set_texts(&mut self) {
-        self.open.set_text(t!("Abrir AMA", "Open AMA"));
-        self.mute.set_text(t!("Mutar mic", "Mute mic"));
-        self.bypass.set_text(t!("Bypass (mic cru)", "Bypass (raw mic)"));
-        self.quit.set_text(t!("Sair", "Quit"));
-    }
-
-    fn set_presets(&mut self, presets: &[String], current: &str, ids: &Mutex<Vec<(MenuId, String)>>) {
-        for (it, _) in self.preset_items.drain(..) {
-            let _ = self.presets.remove(&it);
-        }
-        let mut v = ids.lock().unwrap();
-        v.clear();
-        for p in presets {
-            let it = CheckMenuItem::new(p, true, p == current, None);
-            let _ = self.presets.append(&it);
-            v.push((it.id().clone(), p.clone()));
-            self.preset_items.push((it, p.clone()));
-        }
     }
 }
 

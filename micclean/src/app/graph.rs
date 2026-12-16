@@ -67,7 +67,9 @@ impl Spectrum {
         self.buf[..x.len() - first].copy_from_slice(&x[first..]);
         self.pos = (self.pos + x.len()) % NFFT;
         self.populated = true;
-        self.update();
+        if self.active || self.buf.iter().any(|&sample| sample != 0.) {
+            self.update();
+        }
     }
 
     /// Atualiza o espectro suavizado (sobe rápido, desce devagar).
@@ -232,9 +234,16 @@ fn xpos(f: f64) -> f32 {
 
 fn path(out: &mut String, ys: impl Iterator<Item = f32>, n: usize) {
     out.clear();
-    for (i, y) in ys.enumerate() {
+    // Uma sequência horizontal precisa apenas dos dois extremos no SVG.
+    let mut last = None;
+    let mut points = ys.map(|y| (y * 1000.).round() as i32).enumerate().peekable();
+    while let Some((i, y)) = points.next() {
+        if last == Some(y) && points.peek().is_some_and(|&(_, next)| next == y) {
+            continue;
+        }
         let cmd = if i == 0 { 'M' } else { 'L' };
-        let _ = write!(out, "{cmd}{} {} ", (1000 * i + n / 2) / n, (y * 1000.).round() as i32);
+        let _ = write!(out, "{cmd}{} {y} ", (1000 * i + n / 2) / n);
+        last = Some(y);
     }
 }
 
@@ -474,11 +483,13 @@ impl Meter {
         }
     }
 
-    pub fn reading(&self) -> Level {
+    pub fn reading(&self, previous: Level) -> Level {
         Level {
             level: self.level,
             hold: self.hold,
-            text: if self.hold <= -89.0 {
+            text: if previous.hold == self.hold && !previous.text.is_empty() {
+                previous.text
+            } else if self.hold <= -89.0 {
                 "-inf".into()
             } else {
                 format!("{:.1} dB", self.hold).into()
@@ -489,6 +500,26 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_keeps_steps_and_endpoints() {
+        let mut svg = String::new();
+        path(&mut svg, [0., 0., 0., 0.5, 0.5, 0.5].into_iter(), 5);
+        assert_eq!(svg, "M0 0 L400 0 L600 500 L1000 500 ");
+    }
+
+    #[test]
+    fn silence_stays_idle_and_recovers() {
+        let mut s = Spectrum::new();
+        s.push(&[0.; NFFT]);
+        assert!(!s.active);
+        s.push(&[0.5; 480]);
+        assert!(s.active);
+        for _ in 0..60 {
+            s.push(&[0.; 480]);
+        }
+        assert!(!s.active);
+    }
 
     #[test]
     fn cached_axis_preserves_pixel_positions_and_tilt() {

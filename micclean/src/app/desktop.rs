@@ -1,15 +1,6 @@
 use super::*;
 
 impl AmaApp {
-    pub(super) fn sync_tray(&mut self) {
-        let (m, b) = (self.backend.stats().mute.load(Relaxed), self.backend.stats().bypass.load(Relaxed));
-        if let Some(t) = &self.sys.tray {
-            t.mute.set_checked(m);
-            t.bypass.set_checked(b);
-        }
-        self.sys.refresh_presets(&self.names, &self.backend.preset.name);
-    }
-
     pub(super) fn apply_hotkeys(&mut self) {
         let (m, b) = (self.cfg.app.hotkey_mute.clone(), self.cfg.app.hotkey_bypass.clone());
         self.settings.hotkey_err = self.sys.set_hotkeys(&m, &b).err();
@@ -44,7 +35,6 @@ impl AmaApp {
     pub(super) fn to_tray(&mut self) {
         self.hidden = true;
         self.backend.spectrum(false, &mut []);
-        self.spec.reset();
         self.save_preset();
         self.set_hidden(true);
     }

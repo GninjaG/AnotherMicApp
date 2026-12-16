@@ -46,8 +46,8 @@ impl AmaApp {
             self.m_in.feed(pi, now, dt);
             self.m_out.feed(po, now, dt);
             let m = ui.global::<Monitor>();
-            m.set_input(self.m_in.reading());
-            m.set_output(self.m_out.reading());
+            m.set_input(self.m_in.reading(m.get_input()));
+            m.set_output(self.m_out.reading(m.get_output()));
         }
         for (i, b) in self.backend.preset.blocks.iter().enumerate() {
             let d = self.meters.get(&b.id).copied().filter(|d| b.enabled && d.is_finite());

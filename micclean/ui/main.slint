@@ -1,3 +1,5 @@
+import { DropList, TrayWindow } from "menu.slint";
+export {TrayWindow}
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Label, Btn, Switch, Field, FormRow } from "controls.slint";
 import { Monitor, Device, Dashboard, Level, Tick, Handle } from "monitor.slint";
@@ -21,9 +23,9 @@ component Card inherits Rectangle {
     background: grip.pressed ? Theme.button : Theme.card;
     border-radius: 10px; border-width: 1px;
     border-color: drop-target ? Theme.pink : data.error != "" ? Theme.error : data.selected ? #75334b : Theme.border;
-    clip: true;
     head := Rectangle {
         height: 50px; y: 0;
+        cache-rendering-hint: true;
         grip := TouchArea {
             x: 3px; width: 29px; mouse-cursor: grab;
             for i in 6: Rectangle { x: 10px + mod(i,2) * 5px; y: 19px + floor(i/2) * 5px; width: 3px; height: 3px; border-radius: 2px; background: Theme.faint; }
@@ -33,21 +35,27 @@ component Card inherits Rectangle {
         Switch { x: 33px; on: root.data.enabled; hit => {Theme.act("enable",root.data.id,0,"");} }
         title := Label { x: 77px; width: min(self.preferred-width,parent.width - 226px); text: root.data.title; font-size: 14px; font-weight: 600; color: root.data.enabled ? Theme.ink : Theme.muted; }
         Label { x: title.x + title.width + 8px; width: max(0px,level.x - self.x - 5px); text: root.data.sub; color: Theme.faint; font-size: 12.5px; }
-        level := Label {
-            width: root.reading.text == "" ? 0px : self.preferred-width; x: parent.width - 72px - self.width;
-            text: root.reading.text; font-family: "Consolas"; font-size: 11.5px; font-weight: 600;
-            color: abs(root.reading.value) < 0.5 ? Theme.faint : root.reading.value > 3 ? Theme.warn : Theme.muted;
-        }
+
         Label { x: parent.width - 60px; width: 16px; font-size: 23px; text: "›"; color: Theme.muted;
             transform-rotation: root.data.expanded ? 90deg : 0deg; animate transform-rotation {duration: Theme.speed;} }
         TouchArea { x: 71px; width: parent.width - 111px; mouse-cursor: pointer; clicked => {Theme.act("expand",root.data.id,0,"");} }
         Label { x: parent.width - 39px; width: 30px; text: root.armed ? "✓" : "×"; color: root.armed || remove.has-hover ? Theme.error : Theme.faint; font-size: 20px; horizontal-alignment: center; }
         remove := TouchArea { x: parent.width - 40px; width: 38px; mouse-cursor: pointer; clicked => {Theme.act("remove",root.data.id,0,"");} }
     }
-    body := VerticalLayout {
-        x: 16px; y: 50px; width: parent.width - 32px; height: self.preferred-height;
-        if root.data.error != "": Text { text: root.data.error; wrap: word-wrap; color: Theme.error; font-size: 12px; }
-        for f in root.data.fields: FormRow { field: f; owner: root.data.id; }
+    level := Label {
+        y: 0; height: 50px;
+        width: root.reading.text == "" ? 0px : self.preferred-width; x: parent.width - 72px - self.width;
+        text: root.reading.text; font-family: "Consolas"; font-size: 11.5px; font-weight: 600;
+        color: abs(root.reading.value) < 0.5 ? Theme.faint : root.reading.value > 3 ? Theme.warn : Theme.muted;
+    }
+    Rectangle {
+        x: 16px; y: 50px; width: parent.width - 32px; height: max(0px, root.height - 50px);
+        clip: true;
+        body := VerticalLayout {
+            y: 0; width: parent.width; height: self.preferred-height;
+            if root.data.error != "": Text { text: root.data.error; wrap: word-wrap; color: Theme.error; font-size: 12px; }
+            for f in root.data.fields: FormRow { field: f; owner: root.data.id; }
+        }
     }
 }
 export component AmaWindow inherits Window {
@@ -69,11 +77,36 @@ export component AmaWindow inherits Window {
     in property <[Field]> fields;
     in property <[string]> menu;
     in property <int> menu-kind;
+    private property <int> last-menu: 1;
+    private property <int> cursor: -1;
+    private property <Field> option;
+    private property <int> owner;
+    private property <length> anchor-x;
+    private property <length> anchor-y;
+    private property <length> anchor-width;
+    private property <bool> choosing;
+    function close-list() {
+        if self.choosing {self.choosing = false;} else {Theme.act("dismiss",-1,0,"");}
+    }
+    function select-item(i: int) {
+        if self.choosing {
+            self.choosing = false;
+            Theme.act(self.option.key, self.owner, i, self.option.items[i]);
+        } else {Theme.act("choose",-1,i,self.menu[i]);}
+    }
+    changed menu-kind => {
+        if self.menu-kind != 0 {self.choosing = false; self.last-menu = self.menu-kind; self.cursor = -1; keys.focus();}
+    }
+    public function show-options(f: Field,id: int,x: length,y: length,w: length) {
+        root.last-menu = 5; root.option = f; root.owner = id; root.anchor-x = x; root.anchor-y = y; root.anchor-width = w;
+        root.cursor = round(f.value); root.choosing = true; keys.focus();
+    }
     in property <bool> capturing;
     in property <float> progress: -1;
     callback hotkey(KeyEvent);
     out property <float> graph-width: dash.plot-width / 1px;
-    private property <length> split: 519px;
+    in-out property <length> scroll-y <=> scroll.content-y;
+    in-out property <length> split: 519px;
     private property <int> target: -1;
     private property <length> drag-y: -1px;
     private property <length> offset: banner != "" ? 42px : 0px;
@@ -81,6 +114,13 @@ export component AmaWindow inherits Window {
     changed capturing => { if self.capturing {keys.focus();} }
     keys := FocusScope {
         key-pressed(e) => {
+            if list.open {
+                if e.text == Key.Escape {root.close-list();}
+                else if e.text == Key.DownArrow {root.cursor = mod(root.cursor + 1,max(1,list.items.length));}
+                else if e.text == Key.UpArrow {root.cursor = root.cursor <= 0 ? list.items.length - 1 : root.cursor - 1;}
+                else if e.text == Key.Return && root.cursor >= 0 {root.select-item(root.cursor);}
+                return accept;
+            }
             if root.capturing {root.hotkey(e);return accept;}
             if e.text == Key.Escape {Theme.act("dismiss",-1,0,"");return accept;}
             if e.text == Key.Return && root.modal != "" { Theme.act("confirm",-1,0,""); return accept; }
@@ -97,6 +137,7 @@ export component AmaWindow inherits Window {
         }
     }
     bar := Rectangle {
+        cache-rendering-hint: true;
         y: root.offset; height: 55px; background: Theme.panel;
         Label { x: 17px; width: 54px; text: "AMA"; font-size: 21px; font-weight: 600; }
         Label { x: 75px; width: 116px; text: "Another Mic App"; color: Theme.faint; }
@@ -170,27 +211,21 @@ export component AmaWindow inherits Window {
             }
         }
     }
-    if root.menu-kind != 0: Rectangle {
-        property <bool> revealed: false;
-        init => {self.revealed = true;}
-        opacity: self.revealed ? 1 : 0; animate opacity {duration: Theme.speed;}
-        TouchArea { clicked => {Theme.act("dismiss",-1,0,"");} }
-        Rectangle {
-            x: root.menu-kind == 1 ? 197px : root.menu-kind == 2 ? 427px : 17px;
-            width: root.menu-kind == 1 ? 220px : 300px; height: min(root.height - 130px,root.menu.length * 31px + 12px);
-            y: root.menu-kind < 3 ? bar.y + 47px : root.height - self.height - 50px;
-            background: Theme.card; border-color: Theme.border; border-width: 1px; border-radius: 8px;
-            menu-view := ScrollView {
-                width: parent.width - 12px; height: parent.height - 12px; content-width: self.visible-width;
-                VerticalLayout { y: 0; width: menu-view.visible-width; height: self.preferred-height;
-                    for title[i] in root.menu: Rectangle {
-                        height: 31px; border-radius: 5px; background: hover.has-hover ? Theme.button : transparent;
-                        Label { x: 9px; width: parent.width - 18px; text: title; color: root.menu-kind == 1 && title == root.preset ? Theme.pink : Theme.ink; }
-                        hover := TouchArea { mouse-cursor: pointer; clicked => {Theme.act("choose",-1,i,title);} }
-                    }
-                }
-            }
-        }
+    if root.choosing || root.menu-kind != 0: TouchArea { clicked => {root.close-list();} }
+    list := DropList {
+        property <bool> choice: root.choosing || (root.menu-kind == 0 && root.last-menu == 5);
+        open: root.choosing || root.menu-kind != 0;
+        cursor: root.cursor;
+        items: choice ? root.option.items : root.menu;
+        current: root.last-menu == 1 ? root.preset : "";
+        selected: choice ? round(root.option.value) : -1;
+        width: choice ? root.anchor-width : root.last-menu == 1 ? 220px : 300px;
+        x: choice ? clamp(root.anchor-x, 0px, root.width - self.width) : root.last-menu == 1 ? 197px : root.last-menu == 2 ? 427px : 17px;
+        upwards: choice ? root.anchor-y > root.height / 2 : root.last-menu >= 3;
+        height: min(choice ? min(340px, self.upwards ? root.anchor-y - 10px : root.height - root.anchor-y - 40px) : root.height - 130px,self.items.length * 31px + 12px);
+        y: choice ? (self.upwards ? root.anchor-y - self.height - 4px : root.anchor-y + 34px)
+            : self.upwards ? root.height - self.height - 50px : bar.y + 47px;
+        pick(i) => {root.select-item(i);}
     }
     if root.toast != "": Rectangle {
         width: min(root.width - 30px, msg.preferred-width + 38px); height: 42px; y: root.height - 64px;

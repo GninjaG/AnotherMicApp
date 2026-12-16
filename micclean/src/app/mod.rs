@@ -11,6 +11,7 @@ mod meters;
 mod preset_actions;
 mod settings;
 pub mod sys;
+mod tray;
 mod update;
 mod updates;
 mod wizard;
@@ -70,7 +71,13 @@ enum Dialog {
 }
 
 struct AmaApp {
-    ui: slint::Weak<AmaWindow>,
+    ui: Option<AmaWindow>,
+    popup: Option<TrayWindow>,
+    popup_timer: Timer,
+    position: Option<slint::PhysicalPosition>,
+    maximized: bool,
+    split: f32,
+    scroll_y: f32,
     start: Instant,
     last_status: f64,
     timer: Timer,
@@ -85,7 +92,7 @@ struct AmaApp {
     upd: Upd,
     upd_rx: Option<std::sync::mpsc::Receiver<UpdMsg>>,
     graph: Graph,
-    spec: Spectrum,
+    spec: Option<Spectrum>,
     spec_tmp: Vec<f32>,
     m_in: Meter,
     m_out: Meter,
@@ -121,21 +128,20 @@ fn wake() {
 }
 
 pub fn run(b: Boot) -> Result<(), slint::PlatformError> {
-    let ui = AmaWindow::new()?;
-    let size = b.cfg.app.window;
-    ui.window().set_size(slint::LogicalSize::new(size[0].max(960.), size[1].max(600.)));
-    ui.set_app_icon(slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
-        &sys::icon_rgba(64),
-        64,
-        64,
-    )));
+    slint::BackendSelector::new().select()?;
     let hidden = b.start_hidden;
     let names = b.store.list();
     let mut sys = Sys::new();
-    sys.build_tray(&names, &b.preset.name);
+    sys.build_tray();
     let (backend, cfg, cfg_path) = Backend::new(b);
     let mut app = AmaApp {
-        ui: ui.as_weak(),
+        ui: None,
+        popup: None,
+        popup_timer: Timer::default(),
+        position: None,
+        maximized: false,
+        split: 519.,
+        scroll_y: 0.,
         start: Instant::now(),
         last_status: -1.,
         timer: Timer::default(),
@@ -151,8 +157,8 @@ pub fn run(b: Boot) -> Result<(), slint::PlatformError> {
         levels: Default::default(),
         form: Default::default(),
         graph: Default::default(),
-        spec: Spectrum::new(),
-        spec_tmp: vec![0.; graph::NFFT],
+        spec: None,
+        spec_tmp: Vec::new(),
         m_in: Meter::new(),
         m_out: Meter::new(),
         settings: Default::default(),
@@ -194,29 +200,16 @@ pub fn run(b: Boot) -> Result<(), slint::PlatformError> {
     if let Some(e) = app.settings.hotkey_err.clone() {
         app.note(e, true);
     }
-    app.sync_tray();
-    ui.set_blocks(app.blocks.clone().into());
-    ui.set_levels(app.levels.clone().into());
-    ui.set_fields(app.form.clone().into());
-    Graph::init(&ui);
+
     if app.cfg.app.setup_pending {
         app.start_wizard();
     }
     if !hidden || app.sys.tray.is_none() {
-        app.set_hidden(false);
+        app.show_window()?;
     }
-    app.refresh();
+
     let state = Rc::new(RefCell::new(app));
     ACTIVE.with(|w| *w.borrow_mut() = Rc::downgrade(&state));
-    ui.global::<Theme>()
-        .on_act(|key, id, v, text| dispatch(|a| a.action(&key, id, v, &text)));
-    ui.global::<Monitor>()
-        .on_point(|ev, x, y, w, h| dispatch(|a| a.point(&ev, x, y, w, h)));
-    ui.on_hotkey(|event| dispatch(|a| a.hotkey(&event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift)));
-    ui.window().on_close_requested(|| {
-        dispatch(AmaApp::close);
-        slint::CloseRequestResponse::KeepWindowShown
-    });
     state
         .borrow()
         .timer
@@ -228,26 +221,100 @@ pub fn run(b: Boot) -> Result<(), slint::PlatformError> {
 }
 impl AmaApp {
     fn window(&self) -> AmaWindow {
-        self.ui.unwrap()
+        self.ui.as_ref().expect("janela ativa").clone_strong()
     }
-    fn set_hidden(&mut self, hidden: bool) {
-        let ui = self.window();
-        self.hidden = hidden;
-        if hidden {
-            self.sys.hwnd.store(0, Relaxed);
-            let _ = ui.hide();
-            return;
+
+    fn create_window(&mut self) -> Result<(), slint::PlatformError> {
+        let ui = AmaWindow::new()?;
+        let size = self.cfg.app.window;
+        ui.window().set_size(slint::LogicalSize::new(size[0].max(960.), size[1].max(600.)));
+        ui.set_app_icon(slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+            &sys::icon_rgba(64),
+            64,
+            64,
+        )));
+        ui.set_blocks(self.blocks.clone().into());
+        ui.set_levels(self.levels.clone().into());
+        ui.set_fields(self.form.clone().into());
+        Graph::init(&ui);
+        ui.global::<Theme>()
+            .on_act(|key, id, v, text| dispatch(|a| a.action(&key, id, v, &text)));
+        ui.global::<Monitor>()
+            .on_point(|ev, x, y, w, h| dispatch(|a| a.point(&ev, x, y, w, h)));
+        ui.on_hotkey(|event| dispatch(|a| a.hotkey(&event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift)));
+        ui.window().on_close_requested(|| {
+            dispatch(AmaApp::close);
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+
+        ui.global::<Theme>()
+            .on_options(|field, id, x, y, w| dispatch(|a| a.window().invoke_show_options(field, id, x, y, w)));
+        ui.set_split(self.split);
+        if let Some(p) = self.position {
+            ui.window().set_position(p);
         }
-        if let Err(e) = ui.show() {
+        self.ui = Some(ui);
+        Ok(())
+    }
+
+    fn set_hidden(&mut self, hidden: bool) {
+        if hidden {
+            self.hidden = true;
+            self.sys.hwnd.store(0, Relaxed);
+            if let Some(ui) = self.ui.take() {
+                self.maximized = ui.window().is_maximized();
+                if !self.maximized && !ui.window().is_minimized() {
+                    self.position = Some(ui.window().position());
+                }
+                self.split = ui.get_split();
+                self.scroll_y = ui.get_scroll_y();
+                let _ = ui.hide();
+            }
+            self.meters.clear();
+            self.meter_times.clear();
+            self.m_in = Meter::new();
+            self.m_out = Meter::new();
+            self.graph = Graph::default();
+            self.spec = None;
+            self.spec_tmp = Vec::new();
+            self.blocks.set_vec(vec![]);
+            self.levels.set_vec(vec![]);
+            self.form.set_vec(vec![]);
+            self.menu = Vec::new();
+            self.armed = None;
+            self.scan = None;
+        } else if let Err(e) = self.show_window() {
             log!("Slint: {e}");
-            self.quit();
-            return;
+            self.hidden = true;
+            if self.sys.tray.is_none() {
+                self.quit();
+            }
+        }
+    }
+
+    fn show_window(&mut self) -> Result<(), slint::PlatformError> {
+        self.dismiss_tray();
+        let fresh = self.ui.is_none();
+        if fresh {
+            self.create_window()?;
+        }
+        self.hidden = false;
+        let ui = self.window();
+        self.last_status = -1.;
+        self.refresh();
+        if fresh {
+            ui.set_scroll_y(self.scroll_y);
+        }
+        ui.show()?;
+        if fresh && self.maximized {
+            ui.window().set_maximized(true);
         }
         ui.window().set_minimized(false);
         let hwnd = sys::hwnd_of(ui.window()).unwrap_or_default();
         self.sys.hwnd.store(hwnd, Relaxed);
         sys::dark_title(hwnd);
         sys::raise(hwnd);
+        Ok(())
     }
 
     fn note(&mut self, s: impl Into<String>, err: bool) {
@@ -266,7 +333,6 @@ impl AmaApp {
         if self.stopped {
             return;
         }
-        let ui = self.window();
         let now = self.start.elapsed().as_secs_f64();
         let dt = ((now - self.backend.last_t) as f32).min(0.1);
         self.backend.begin_frame(now);
@@ -275,15 +341,23 @@ impl AmaApp {
         }
         while let Ok(ev) = self.sys.rx.try_recv() {
             match ev {
-                SysEv::Quit => {
-                    self.quit();
-                    return;
+                SysEv::Show => {
+                    self.set_hidden(false);
+                    continue;
                 }
-                SysEv::Show => self.set_hidden(false),
                 SysEv::Mute => self.toggle(0),
                 SysEv::Bypass => self.toggle(1),
-                SysEv::Preset(n) => self.switch_preset(&n),
-                SysEv::Focus(exe) => self.on_focus(&exe),
+                SysEv::Tray(x, y) => {
+                    self.open_tray(x, y);
+                    continue;
+                }
+                SysEv::Focus(exe) => {
+                    let previous = self.backend.preset.name.clone();
+                    self.on_focus(&exe);
+                    if self.backend.preset.name == previous {
+                        continue;
+                    }
+                }
             }
             self.refresh();
         }
@@ -304,7 +378,7 @@ impl AmaApp {
         if self.dirty_cfg {
             self.save_cfg();
         }
-        let concealed = self.hidden || ui.window().is_minimized();
+        let concealed = self.hidden || self.ui.as_ref().is_none_or(|ui| ui.window().is_minimized());
         let wait = if concealed && !self.backend.busy() {
             1000
         } else if concealed
@@ -324,9 +398,12 @@ impl AmaApp {
         }
         if concealed {
             self.backend.spectrum(false, &mut []);
-            self.spec.reset();
+            if let Some(s) = self.spec.as_mut() {
+                s.reset();
+            }
             return;
         }
+        let ui = self.window();
         if !ui.window().is_maximized() {
             let size = ui.window().size().to_logical(ui.window().scale_factor());
             if size.width >= 900. && size.height >= 560. {
@@ -342,12 +419,17 @@ impl AmaApp {
             ui.set_toast(Default::default());
         }
         if let Some((s, _, err)) = &self.toast {
-            ui.set_toast(s.as_str().into());
+            if ui.get_toast().as_str() != s {
+                ui.set_toast(s.as_str().into());
+            }
             ui.set_failed(*err);
+        }
+        if self.cfg.app.show_spectrum && self.spec_tmp.is_empty() {
+            self.spec_tmp.resize(graph::NFFT, 0.);
         }
         let n = self.backend.spectrum(self.cfg.app.show_spectrum, &mut self.spec_tmp);
         if n > 0 {
-            self.spec.push(&self.spec_tmp[..n]);
+            self.spec.get_or_insert_with(Spectrum::new).push(&self.spec_tmp[..n]);
         }
         self.update_block_meters();
         self.display_levels(&ui, now, dt);
@@ -357,7 +439,7 @@ impl AmaApp {
                 &self.backend.preset.blocks,
                 self.sel,
                 self.backend.volume_db(),
-                (n > 0).then_some(&self.spec),
+                self.spec.as_ref().filter(|_| n > 0),
             );
         }
         self.poll_wizard(now);
