@@ -231,7 +231,6 @@ impl AmaApp {
             "Filtros e efeitos portados do Equalizer APO (GPL-2.0).",
             "Filters and effects ported from Equalizer APO (GPL-2.0)."
         )));
-        f.push(button("coffee", "Buy me a coffee"));
         f.push(row("about", "", ""));
         f
     }
@@ -379,7 +378,6 @@ impl AmaApp {
             "animations" => a.animations = on,
             "folder" => open_folder(&micclean::config::data_dir()),
             "folder-vst" => open_folder(&micclean::config::data_dir().join("VST")),
-            "coffee" => dialogs::link("https://buymeacoffee.com/ruptvra"),
             "add-dir" => {
                 if let Some(p) = rfd::FileDialog::new().pick_folder() {
                     a.vst_dirs.push(p.to_string_lossy().into_owned());
