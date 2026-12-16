@@ -12,6 +12,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use wasapi::Direction;
 
+mod spectrum;
+
 const RING: usize = SR / 2;
 pub const SPEC_RING: usize = 16384;
 
@@ -38,7 +40,7 @@ pub struct Engine {
     pub devs: Arc<DevState>,
     cmd: Mutex<Producer<Cmd>>,
     bin: Mutex<Consumer<Garbage>>,
-    pub spec: Mutex<Consumer<f32>>,
+    spec: spectrum::Reader,
 }
 
 impl Engine {
@@ -55,7 +57,7 @@ impl Engine {
         let (out_prod, out_cons) = RingBuffer::<f32>::new(RING);
         let (ref_prod, ref_cons) = RingBuffer::<f32>::new(RING);
         let (mon_prod, mon_cons) = RingBuffer::<f32>::new(RING);
-        let (spec_prod, spec_cons) = RingBuffer::<f32>::new(SPEC_RING);
+        let (spec_prod, spec_cons) = spectrum::channel(SPEC_RING);
         let (cmd_prod, cmd_cons) = RingBuffer::<Cmd>::new(256);
         let (bin_prod, bin_cons) = RingBuffer::<Garbage>::new(256);
         log!("cadeia '{}': {} blocos, out_ms={} ref_ms={}", preset.name, preset.blocks.len(), cfg.buffers.out_ms, cfg.buffers.ref_ms);
@@ -126,8 +128,13 @@ impl Engine {
             devs,
             cmd: Mutex::new(cmd_prod),
             bin: Mutex::new(bin_cons),
-            spec: Mutex::new(spec_cons),
+            spec: spec_cons,
         })
+    }
+
+    /// A UI lê apenas a janela mais recente. Desligar suspende a cópia na thread DSP.
+    pub fn read_spectrum(&self, enabled: bool, dst: &mut [f32]) -> usize {
+        self.spec.read(enabled, dst)
     }
 
     /// Envia um comando para a thread de áudio. Falha só se a fila estiver cheia.
@@ -198,7 +205,7 @@ struct Dsp {
     ref_cons: Consumer<f32>,
     out_prod: Producer<f32>,
     mon_prod: Producer<f32>,
-    spec_prod: Producer<f32>,
+    spec_prod: spectrum::Writer,
     cmd_cons: Consumer<Cmd>,
     bin_prod: Producer<Garbage>,
     frame: [f32; FRAME],
@@ -311,15 +318,7 @@ impl Dsp {
         if st.monitor.load(Relaxed) {
             self.monp.push(&self.frame, &mut self.mon_prod);
         }
-        if self.spec_prod.slots() >= FRAME {
-            if let Ok(mut ch) = self.spec_prod.write_chunk(FRAME) {
-                let (a, b) = ch.as_mut_slices();
-                let la = a.len();
-                a.copy_from_slice(&self.frame[..la]);
-                b.copy_from_slice(&self.frame[la..la + b.len()]);
-                ch.commit_all();
-            }
-        }
+        self.spec_prod.push(&self.frame);
         if t.nan {
             inc(&st.nan_frames);
         }

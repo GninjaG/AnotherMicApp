@@ -1,0 +1,132 @@
+import { AboutSlint, ComboBox, LineEdit } from "std-widgets.slint";
+
+export global Theme {
+    in property <bool> motion: true;
+    in property <bool> en;
+    out property <duration> speed: motion ? 150ms : 0ms;
+    out property <color> bg: #120e12;
+    out property <color> panel: #181318;
+    out property <color> card: #1f191f;
+    out property <color> button: #2b232b;
+    out property <color> border: #332a33;
+    out property <color> ink: #eee6ec;
+    out property <color> muted: #948792;
+    out property <color> faint: #5c515b;
+    out property <color> pink: #e24a76;
+    out property <color> warn: #ffb44c;
+    out property <color> error: #f05a5a;
+    out property <color> ok: #6fc2a0;
+    callback act(string, int, float, string);
+}
+export struct Field {
+    kind: string, key: string, label: string, value: float, lo: float, hi: float,
+    decimals: int, unit: string, logarithmic: bool, items: [string], text: string,
+    bands: [float]
+}
+export component Label inherits Text {
+    color: Theme.ink; font-size: 13px;
+    vertical-alignment: center; overflow: elide;
+}
+export component Btn inherits Rectangle {
+    in property <string> caption;
+    in property <bool> active;
+    in property <color> ink: Theme.ink;
+    in property <bool> pill;
+    callback hit();
+    min-height: 28px; preferred-height: 31px;
+    preferred-width: txt.preferred-width + 24px;
+    border-radius: pill ? self.height / 2 : 7px;
+    background: active ? #8c2b4a : touch.has-hover ? #40333e : Theme.button;
+    animate background { duration: Theme.speed; }
+    txt := Label { text: root.caption; horizontal-alignment: center; color: root.ink; font-weight: 600; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => {root.hit();} }
+}
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    callback hit();
+    width: 34px; height: 18px; border-radius: 9px;
+    background: on ? Theme.pink : #3a3039;
+    animate background { duration: Theme.speed; }
+    Rectangle {
+        x: root.on ? 18px : 2px; y: 2px; width: 14px; height: 14px;
+        border-radius: 7px; background: root.on ? #fff : Theme.muted;
+        animate x, background { duration: Theme.speed; easing: ease-out; }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => {root.hit();} }
+}
+component SliderRow inherits Rectangle {
+    in property <Field> field;
+    callback change(float);
+    property <float> ratio: field.logarithmic ? log(max(field.lo,field.value)/field.lo, 2) / log(field.hi/field.lo, 2) : (field.value - field.lo)/(field.hi - field.lo);
+    changed field => {if !input.has-focus {input.text = root.field.text + root.field.unit;}}
+    bar := Rectangle {
+        x: 0;
+        width: parent.width - 100px; height: 5px; border-radius: 3px; background: Theme.border;
+        Rectangle { x: 0; width: parent.width * clamp(root.ratio,0,1); background: Theme.pink; border-radius: 3px; }
+        Rectangle { x: parent.width * clamp(root.ratio,0,1) - 6px; width: 12px; height: 12px; background: Theme.ink; border-radius: 6px; }
+        ta := TouchArea {
+            height: 28px; mouse-cursor: pointer;
+            function set-pos() {
+                let u = clamp(self.mouse-x / self.width,0,1);
+                root.change(root.field.logarithmic ? root.field.lo * pow(root.field.hi / root.field.lo, u) : root.field.lo + u * (root.field.hi - root.field.lo));
+            }
+            pointer-event(e) => { if e.kind == PointerEventKind.down { self.set-pos(); } }
+            moved => { if self.pressed {self.set-pos();} }
+            scroll-event(e) => { root.change(root.field.value + (e.delta-y > 0px ? 1 : -1) / pow(10,root.field.decimals)); return accept; }
+        }
+    }
+    Rectangle {
+        x: parent.width - 88px; width: 88px; height: 26px; background: Theme.bg; border-radius: 5px;
+        input := TextInput {
+            x: 3px; width: parent.width - 6px; color: Theme.ink; font-size: 12px;
+            text: root.field.text + root.field.unit;
+            changed has-focus => {
+                if self.has-focus { self.text = root.field.text; self.select-all(); }
+                else {
+                    if self.text.is-float() && self.text != root.field.text {root.change(self.text.to-float());}
+                    self.text = root.field.text + root.field.unit;
+                }
+            }
+            horizontal-alignment: center; vertical-alignment: center; single-line: true;
+            accepted => { self.clear-focus(); }
+        }
+    }
+}
+export component FormRow inherits Rectangle {
+    in property <Field> field;
+    in property <int> owner: -1;
+    height: field.kind == "about" ? 120px : field.kind == "bands" ? 170px : field.kind == "note" ? max(32px, note.preferred-height + 8px) : 36px;
+    function send(v:float, s:string) { Theme.act(root.field.key,root.owner,v,s); }
+    note := Text {
+        visible: root.field.kind == "note"; text: root.field.kind == "note" ? root.field.label : "";
+        width: parent.width; wrap: word-wrap; font-size: 12.5px; color: Theme.muted; vertical-alignment: center;
+    }
+    if field.kind == "about": AboutSlint { }
+    if field.kind == "section": Label { x: 0; text: root.field.label; color: Theme.pink; font-weight: 600; font-size: 14px; }
+    if field.kind == "button": Btn { x: 0; caption: root.field.label; width: min(parent.width,self.preferred-width); height: 29px; hit => {root.send(0,"");} }
+    if field.kind == "bands": Rectangle {
+        background: Theme.bg; border-radius: 8px; height: 150px; y: 0;
+        Rectangle { height: 1px; background: Theme.border; }
+        for gain[i] in root.field.bands: Rectangle {
+            width: parent.width / max(1,root.field.bands.length); x: i * self.width;
+            property <length> top: 75px - clamp(gain,-18,18) * 3.7px;
+            Rectangle { width: min(10px,parent.width * 0.42); height: abs(parent.top - 75px); y: min(75px,parent.top); background: touch.has-hover ? Theme.pink : #b83d62; }
+            Rectangle { width: min(14px,parent.width * 0.6); height: 2px; y: parent.top; background: Theme.ink; }
+            Label { y: 151px; width: parent.width * 2; x: -parent.width / 2; height: 17px; text: root.field.items[i]; font-size: 10px; horizontal-alignment: center; color: Theme.faint; }
+            touch := TouchArea {
+                function adjust() { root.send(i, "" + (round(clamp((75px - self.mouse-y) / 3.7px,-18,18)*2)/2)); }
+                clicked => {self.adjust();} double-clicked => {root.send(i,"0");} moved => {if self.pressed { self.adjust(); }}
+            }
+        }
+    }
+    if field.kind == "slider" || field.kind == "choice" || field.kind == "toggle" || field.kind == "input": HorizontalLayout {
+        spacing: 12px;
+        Label { width: min(root.width * 0.39,205px); text: root.field.label; color: Theme.muted; }
+        Rectangle {
+            if root.field.kind == "toggle": Switch { x: 0; on: root.field.value != 0; hit => {root.send(self.on ? 0 : 1,"");} }
+            if root.field.kind == "choice": ComboBox { width: parent.width; height: 30px; model: root.field.items; current-index: round(root.field.value); selected(s) => {root.send(self.current-index,s);} }
+            if root.field.kind == "slider": SliderRow { field: root.field; change(v) => {root.send(v,"");} }
+            if root.field.kind == "input": LineEdit { width: parent.width; text: root.field.text; edited(s) => {root.send(0,s);} accepted(s) => {if root.field.key == "name" {Theme.act("confirm",-1,0,"");}} }
+        }
+    }
+}

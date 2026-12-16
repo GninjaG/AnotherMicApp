@@ -1,0 +1,112 @@
+import { Theme, Label } from "controls.slint";
+export struct Handle { x: float, y: float, hot: bool, on: bool, tip: string }
+export struct Level { level: float, hold: float, text: string }
+export struct Device { label: string, device: string, status: int, key: string, reading: string }
+export struct Tick { pos: float, label: string }
+export global Monitor {
+    in property <bool> curve;
+    in property <bool> spectrum;
+    in property <bool> meters;
+    in property <bool> status;
+    in property <bool> bypass;
+    in property <float> range: 12;
+    in property <[Tick]> ticks;
+    in property <[Handle]> handles;
+    in property <string> response;
+    in property <string> selection;
+    in property <string> signal;
+    in property <Level> input;
+    in property <Level> output;
+    in property <[Device]> devices;
+    callback point(string,float,float,float,float);
+}
+component Panel inherits Rectangle {
+    background: Theme.card; border-radius: 10px; border-width: 1px; border-color: Theme.border;
+}
+component Meter inherits Rectangle {
+    in property <string> title;
+    in property <Level> signal;
+    Label { width: 56px; x: 0; text: root.title; color: Theme.muted; font-size: 12.5px; }
+    Rectangle {
+        x: 58px; width: parent.width - 118px; height: 10px; border-radius: 5px; background: Theme.bg;
+        Rectangle { x: 0; width: parent.width * clamp((root.signal.level + 60) / 60, 0, 1); border-radius: 5px;
+            background: root.signal.level > -1 ? Theme.error : root.signal.level > -9 ? Theme.warn : Theme.pink; }
+        for v in [0.2,0.4,0.6,0.8,0.9]: Rectangle { x: parent.width * v; width: 1px; background: #0005; }
+        Rectangle { x: parent.width * clamp((root.signal.hold + 60)/60,0,1); width: 2px; height: 14px; background: #fff9; }
+    }
+    Label { width: 57px; x: parent.width - 57px; horizontal-alignment: right; font-family: "Consolas"; text: root.signal.text; font-size: 12px; }
+}
+component Plot inherits Panel {
+    background: Theme.bg; clip: true;
+    box := Rectangle {
+        x: 42px; y: 14px; width: parent.width - 56px; height: parent.height - 40px;
+        for tick in Monitor.ticks: Rectangle {
+            x: tick.pos * parent.width; width: 1px; background: #241d24;
+            Label { y: parent.height + 5px; x: -18px; width: 36px; height: 16px; text: tick.label; horizontal-alignment: center; font-size: 11px; color: Theme.faint; }
+        }
+        for i in 7: Rectangle {
+            y: i * parent.height / 6; height: 1px; background: i == 3 ? #3a2f39 : #241d24;
+            Label { x: -38px; width: 30px; height: 18px; text: (i <= 3 ? "+" : "") + round((3 - i) * Monitor.range / 3); horizontal-alignment: right; font-size: 11px; color: Theme.faint; }
+        }
+        Rectangle {
+            clip: true;
+            if Monitor.spectrum && Monitor.signal != "": Path {
+                width: parent.width; height: parent.height; fit: fill; viewbox-width: 1000; viewbox-height: 1000;
+                commands: Monitor.signal; fill: #e24a7612; stroke: #e24a7646; stroke-width: 1px;
+            }
+            if Monitor.curve && Monitor.selection != "": Path {
+                width: parent.width; height: parent.height; fit: fill; viewbox-width: 1000; viewbox-height: 1000;
+                commands: Monitor.selection; stroke: #eee6ec3c; stroke-width: 1.2px;
+            }
+            if Monitor.curve && Monitor.response != "": Path {
+                width: parent.width; height: parent.height; fit: fill; viewbox-width: 1000; viewbox-height: 1000;
+                commands: Monitor.response; stroke: Monitor.bypass ? Theme.muted : Theme.pink; stroke-width: 2px;
+            }
+        }
+        if Monitor.curve: Rectangle {
+            for h in Monitor.handles: Rectangle {
+                x: h.x * parent.width - 5px; y: h.y * parent.height - 5px;
+                width: 10px; height: 10px; border-radius: 5px; background: Theme.bg;
+                border-width: 2px; border-color: !h.on ? Theme.faint : h.hot ? Theme.pink : Theme.ink;
+                if area.has-hover && abs(area.mouse-x - selfpos.x) < 11px && abs(area.mouse-y - selfpos.y) < 11px: Rectangle {
+                    x: 12px; y: -20px; width: hint.preferred-width + 14px; height: 24px; background: Theme.button; border-radius: 4px;
+                    hint := Label { text: h.tip; horizontal-alignment: center; }
+                }
+                selfpos := Rectangle { x: parent.x + 5px; y: parent.y + 5px; width: 0; height: 0; }
+            }
+            area := TouchArea {
+                function send(k:string) { Monitor.point(k,self.mouse-x/self.width,self.mouse-y/self.height,self.width/1px,self.height/1px); }
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down { self.send(e.button == PointerEventButton.right ? "remove" : "down"); }
+                    if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {self.send("up");}
+                }
+                moved => {if self.pressed {self.send("drag");}}
+                double-clicked => {self.send("add");}
+                scroll-event(e) => {self.send(e.delta-y > 0px ? "plus" : "minus");return accept;}
+            }
+        }
+    }
+}
+export component Dashboard inherits Rectangle {
+    out property <length> plot-width: self.width - 56px;
+    property <length> graph-height: Monitor.curve || Monitor.spectrum ? max(150px, self.height - (Monitor.meters ? 110px : 0px) - (Monitor.status ? 182px : 0px)) : 0px;
+    animate graph-height { duration: Theme.speed; }
+    if Monitor.curve || Monitor.spectrum: Plot { y: 0; height: root.graph-height; }
+    if Monitor.meters: Panel {
+        y: root.graph-height > 0px ? root.graph-height + 24px : 0px; height: 86px;
+        Meter { x: 18px; y: 8px; width: parent.width - 36px; height: 34px; title: Theme.en ? "Input" : "Entrada"; signal: Monitor.input; }
+        Meter { x: 18px; y: 44px; width: parent.width - 36px; height: 34px; title: Theme.en ? "Output" : "Saída"; signal: Monitor.output; }
+    }
+    if Monitor.status: Panel {
+        y: (root.graph-height > 0px ? root.graph-height + 24px : 0px) + (Monitor.meters ? 110px : 0px); height: 158px;
+        for d[i] in Monitor.devices: Rectangle {
+            x: 14px; y: 7px + i * 36px; width: parent.width - 26px; height: 34px;
+            Rectangle { x: 0px; width: 8px; height: 8px; border-radius: 4px; background: d.status == 0 ? Theme.faint : d.status > 0 ? Theme.ok : Theme.error; }
+            name := Label { x: 17px; width: self.preferred-width; text: d.label; }
+            Label { x: name.x + name.width + 8px; width: parent.width/2 - self.x - 7px; text: d.device; color: Theme.faint; font-size: 12px; }
+            Label { x: parent.width/2 + 4px; width: parent.width/2 - 126px; text: d.key; color: Theme.muted; }
+            Label { x: parent.width - 122px; width: 122px; horizontal-alignment: right; text: d.reading; font-family: "Consolas"; font-size: 12px; font-weight: 600; }
+        }
+    }
+    if !Monitor.status && !Monitor.meters && !Monitor.spectrum && !Monitor.curve: Label { text: Theme.en ? "Panels hidden. Turn them on in Settings." : "Painéis ocultos. Ative em Ajustes."; horizontal-alignment: center; color: Theme.muted; }
+}

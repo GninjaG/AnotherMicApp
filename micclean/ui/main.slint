@@ -1,0 +1,200 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Label, Btn, Switch, Field, FormRow } from "controls.slint";
+import { Monitor, Device, Dashboard, Level, Tick, Handle } from "monitor.slint";
+export {Theme, Field, Monitor, Device, Level, Tick, Handle}
+export struct Block {
+    id: int, title: string, sub: string, enabled: bool, expanded: bool, selected: bool,
+    fields: [Field], error: string
+}
+export struct Reading { text: string, value: float }
+component Card inherits Rectangle {
+    in property <Block> data;
+    in property <Reading> reading;
+    in property <bool> armed;
+    in property <bool> drop-target;
+    callback move-card(length, bool);
+    in property <length> drag-y;
+    changed drag-y => { if root.drag-y >= root.absolute-position.y && root.drag-y < root.absolute-position.y + root.height + 8px {root.over();} }
+    callback over();
+    height: 50px + (data.expanded ? body.preferred-height + 14px : 0px);
+    animate height { duration: Theme.speed; easing: ease-out; }
+    background: grip.pressed ? Theme.button : Theme.card;
+    border-radius: 10px; border-width: 1px;
+    border-color: drop-target ? Theme.pink : data.error != "" ? Theme.error : data.selected ? #75334b : Theme.border;
+    clip: true;
+    head := Rectangle {
+        height: 50px; y: 0;
+        grip := TouchArea {
+            x: 3px; width: 29px; mouse-cursor: grab;
+            for i in 6: Rectangle { x: 10px + mod(i,2) * 5px; y: 19px + floor(i/2) * 5px; width: 3px; height: 3px; border-radius: 2px; background: Theme.faint; }
+            moved => {if self.pressed {root.move-card(self.mouse-y,false);}}
+            pointer-event(e) => { if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {root.move-card(self.mouse-y,true);} }
+        }
+        Switch { x: 33px; on: root.data.enabled; hit => {Theme.act("enable",root.data.id,0,"");} }
+        title := Label { x: 77px; width: min(self.preferred-width,parent.width - 226px); text: root.data.title; font-size: 14px; font-weight: 600; color: root.data.enabled ? Theme.ink : Theme.muted; }
+        Label { x: title.x + title.width + 8px; width: max(0px,level.x - self.x - 5px); text: root.data.sub; color: Theme.faint; font-size: 12.5px; }
+        level := Label {
+            width: root.reading.text == "" ? 0px : self.preferred-width; x: parent.width - 72px - self.width;
+            text: root.reading.text; font-family: "Consolas"; font-size: 11.5px; font-weight: 600;
+            color: abs(root.reading.value) < 0.5 ? Theme.faint : root.reading.value > 3 ? Theme.warn : Theme.muted;
+        }
+        Label { x: parent.width - 60px; width: 16px; font-size: 23px; text: "›"; color: Theme.muted;
+            transform-rotation: root.data.expanded ? 90deg : 0deg; animate transform-rotation {duration: Theme.speed;} }
+        TouchArea { x: 71px; width: parent.width - 111px; mouse-cursor: pointer; clicked => {Theme.act("expand",root.data.id,0,"");} }
+        Label { x: parent.width - 39px; width: 30px; text: root.armed ? "✓" : "×"; color: root.armed || remove.has-hover ? Theme.error : Theme.faint; font-size: 20px; horizontal-alignment: center; }
+        remove := TouchArea { x: parent.width - 40px; width: 38px; mouse-cursor: pointer; clicked => {Theme.act("remove",root.data.id,0,"");} }
+    }
+    body := VerticalLayout {
+        x: 16px; y: 50px; width: parent.width - 32px; height: self.preferred-height;
+        if root.data.error != "": Text { text: root.data.error; wrap: word-wrap; color: Theme.error; font-size: 12px; }
+        for f in root.data.fields: FormRow { field: f; owner: root.data.id; }
+    }
+}
+export component AmaWindow inherits Window {
+    title: "AMA"; min-width: 960px; min-height: 600px;
+    preferred-width: 1280px; preferred-height: 800px; background: Theme.bg;
+    default-font-family: "Segoe UI"; default-font-size: 13px;
+    in property <image> app-icon; icon: app-icon;
+    in property <string> preset;
+    in property <[Block]> blocks;
+    in property <[Reading]> levels;
+    in property <bool> mute;
+    in property <bool> monitor-on;
+    in property <int> armed: -1;
+    in property <string> toast;
+    in property <bool> failed;
+    in property <string> banner;
+    in property <bool> installing;
+    in property <string> modal;
+    in property <[Field]> fields;
+    in property <[string]> menu;
+    in property <int> menu-kind;
+    in property <bool> capturing;
+    in property <float> progress: -1;
+    callback hotkey(KeyEvent);
+    out property <float> graph-width: dash.plot-width / 1px;
+    private property <length> split: 519px;
+    private property <int> target: -1;
+    private property <length> drag-y: -1px;
+    private property <length> offset: banner != "" ? 42px : 0px;
+    forward-focus: keys;
+    changed capturing => { if self.capturing {keys.focus();} }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if root.capturing {root.hotkey(e);return accept;}
+            if e.text == Key.Escape {Theme.act("dismiss",-1,0,"");return accept;}
+            if e.text == Key.Return && root.modal != "" { Theme.act("confirm",-1,0,""); return accept; }
+            return reject;
+        }
+    }
+    if banner != "": Rectangle {
+        y: 0; height: 42px; background: Theme.card;
+        HorizontalLayout { padding: 6px; spacing: 8px;
+            Label { text: root.banner; horizontal-stretch: 1; }
+            if !root.installing: Btn { caption: Theme.en ? "Update" : "Atualizar"; active: true; hit => {Theme.act("update",-1,0,"");} }
+            if !root.installing: Btn { caption: Theme.en ? "What's new" : "Novidades"; hit => {Theme.act("release",-1,0,"");} }
+            if !root.installing: Btn { caption: Theme.en ? "Later" : "Depois"; hit => {Theme.act("later",-1,0,"");} }
+        }
+    }
+    bar := Rectangle {
+        y: root.offset; height: 55px; background: Theme.panel;
+        Label { x: 17px; width: 54px; text: "AMA"; font-size: 21px; font-weight: 600; }
+        Label { x: 75px; width: 116px; text: "Another Mic App"; color: Theme.faint; }
+        Rectangle {
+            x: 197px; width: 220px; height: 31px; border-radius: 7px; background: Theme.button;
+            Label { x: 12px; width: parent.width - 45px; text: root.preset; font-size: 14px; font-weight: 600; }
+            Label { x: parent.width - 24px; width: 20px; text: "▼"; font-size: 11px; }
+            TouchArea { mouse-cursor: pointer; clicked => { Theme.act("menu",-1,1,""); } }
+        }
+        Btn { x: 427px; width: 62px; height: 31px; caption: "Preset"; ink: Theme.muted; hit => {Theme.act("menu",-1,2,"");} }
+        HorizontalLayout {
+            width: self.preferred-width; height: 31px; x: parent.width - self.width - 18px; spacing: 12px;
+            Btn { caption: Theme.en ? "Mute" : "Mutar"; active: root.mute; pill: true; hit => {Theme.act("mute",-1,0,"");} }
+            Btn { caption: "Bypass"; active: Monitor.bypass; pill: true; hit => {Theme.act("bypass",-1,0,"");} }
+            Btn { caption: Theme.en ? "Monitor" : "Escuta"; active: root.monitor-on; pill: true; hit => {Theme.act("monitor",-1,0,"");} }
+            Btn { caption: Theme.en ? "Settings" : "Ajustes"; hit => {Theme.act("settings",-1,0,"");} }
+        }
+    }
+    left := Rectangle {
+        x: 0; y: bar.y + bar.height; width: clamp(root.split,419px,min(759px,root.width - 410px)); height: root.height - self.y; background: Theme.panel;
+        Label { x: 17px; y: 6px; width: 52px; height: 28px; text: Theme.en ? "Chain" : "Cadeia"; font-size: 15px; font-weight: 600; }
+        Label { x: 71px; y: 6px; height: 28px; width: parent.width - 90px; text: root.blocks.length + (Theme.en ? " blocks, top to bottom" : " blocos, de cima para baixo"); color: Theme.muted; }
+        if root.blocks.length == 0: Label { text: Theme.en ? "No blocks. The mic goes straight through." : "Nenhum bloco. O mic passa direto."; horizontal-alignment: center; color: Theme.muted; }
+        scroll := ScrollView {
+            x: 17px; y: 44px; width: parent.width - 29px; height: parent.height - 98px;
+            content-width: self.visible-width;
+            rows := VerticalLayout {
+                y: 0; width: scroll.visible-width; height: self.preferred-height; spacing: 8px;
+                for b[i] in root.blocks: Card {
+                    data: b; reading: root.levels[i]; armed: root.armed == b.id; drop-target: i == root.target;
+                    drag-y: root.drag-y;
+                    over => {root.target = i;}
+                    move-card(d, done) => {
+                        if !done {root.drag-y = self.absolute-position.y + d;}
+                        else {root.drag-y = -1px; if root.target >= 0 {Theme.act("move",b.id,root.target,"");} root.target = -1; }
+                    }
+                }
+            }
+        }
+        Btn { x: 17px; y: parent.height - 46px; height: 31px; width: 124px; caption: Theme.en ? "Add block" : "Adicionar bloco"; ink: Theme.pink; hit => {Theme.act("menu",-1,3,"");} }
+    }
+    TouchArea {
+        x: left.width - 4px; width: 9px; y: left.y; height: left.height; mouse-cursor: col-resize;
+        moved => {if self.pressed {root.split = clamp(self.absolute-position.x + self.mouse-x,419px,min(759px,root.width - 410px));}}
+    }
+    dash := Dashboard { x: left.width + 16px; width: parent.width - self.x - 18px; y: left.y + 14px; height: parent.height - self.y - 8px; }
+    if root.modal != "": Rectangle {
+        background: #0006;
+        TouchArea {clicked => {Theme.act("dismiss",-1,0,"");}}
+        dialog := Rectangle {
+            width: min(root.width - 50px,root.modal == "Ajustes" || root.modal == "Settings" ? 700px : 520px); height: min(root.height - 80px,content.preferred-height + 78px);
+            background: Theme.panel; border-width: 1px; border-color: Theme.border; border-radius: 12px;
+            TouchArea {}
+            if root.modal == "Ajustes" || root.modal == "Settings": Rectangle {
+                clip: true;
+                for j in 16: Image {
+                    source: root.app-icon; width: 14px + mod(j * 7, 15) * 1px; height: self.width;
+                    x: parent.width * mod(j * 71, 101) / 101;
+                    y: parent.height - mod((Theme.motion ? animation-tick() / 1s : 0) * (5 + mod(j,9)) + j * 103, parent.height / 1px + 40) * 1px;
+                    opacity: 0.065;
+                }
+            }
+            Label { x: 20px; y: 8px; height: 32px; width: parent.width - 72px; text: root.modal; font-size: 16px; font-weight: 600; }
+            Btn { x: parent.width - 45px; y: 9px; width: 32px; height: 28px; caption: "×"; hit => { Theme.act("dismiss",-1,0,""); } }
+            if root.progress >= 0: Rectangle { x: 18px; y: 44px; height: 3px; width: (parent.width - 36px) * root.progress; background: Theme.pink; }
+            options := ScrollView {
+                x: 20px; y: 52px; width: parent.width - 40px; height: parent.height - 68px; content-width: self.visible-width;
+                content := VerticalLayout { y: 0; width: options.visible-width; height: self.preferred-height;
+                    for f in root.fields: FormRow { field: f; }
+                }
+            }
+        }
+    }
+    if root.menu-kind != 0: Rectangle {
+        property <bool> revealed: false;
+        init => {self.revealed = true;}
+        opacity: self.revealed ? 1 : 0; animate opacity {duration: Theme.speed;}
+        TouchArea { clicked => {Theme.act("dismiss",-1,0,"");} }
+        Rectangle {
+            x: root.menu-kind == 1 ? 197px : root.menu-kind == 2 ? 427px : 17px;
+            width: root.menu-kind == 1 ? 220px : 300px; height: min(root.height - 130px,root.menu.length * 31px + 12px);
+            y: root.menu-kind < 3 ? bar.y + 47px : root.height - self.height - 50px;
+            background: Theme.card; border-color: Theme.border; border-width: 1px; border-radius: 8px;
+            menu-view := ScrollView {
+                width: parent.width - 12px; height: parent.height - 12px; content-width: self.visible-width;
+                VerticalLayout { y: 0; width: menu-view.visible-width; height: self.preferred-height;
+                    for title[i] in root.menu: Rectangle {
+                        height: 31px; border-radius: 5px; background: hover.has-hover ? Theme.button : transparent;
+                        Label { x: 9px; width: parent.width - 18px; text: title; color: root.menu-kind == 1 && title == root.preset ? Theme.pink : Theme.ink; }
+                        hover := TouchArea { mouse-cursor: pointer; clicked => {Theme.act("choose",-1,i,title);} }
+                    }
+                }
+            }
+        }
+    }
+    if root.toast != "": Rectangle {
+        width: min(root.width - 30px, msg.preferred-width + 38px); height: 42px; y: root.height - 64px;
+        background: Theme.card; border-color: root.failed ? Theme.error : Theme.ok; border-width: 1px; border-radius: 10px;
+        msg := Label { x: 14px; width: parent.width - 28px; text: root.toast; }
+    }
+}

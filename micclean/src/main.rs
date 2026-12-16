@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod backend;
 
-use app::presets::Store;
-use app::{AmaApp, Boot, Shared};
+use backend::presets::Store;
+
+use backend::{Boot, Shared};
 use micclean::config::exe_dir;
 use micclean::dsp::build_chain;
 use micclean::engine::Engine;
@@ -41,6 +43,7 @@ fn already_running(after_update: bool) -> bool {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            app::sys::ShowRequest::signal();
             if let Ok(h) = FindWindowW(None, w!("AMA")) {
                 app::sys::raise(h.0 as isize);
             }
@@ -57,7 +60,12 @@ fn main() {
 
     // modo sem janela (usado pelos testes de ponta a ponta): roda até <config>.stop existir
     if has("--no-tray") {
-        let cfg_path = args.iter().position(|a| a == "--config").and_then(|i| args.get(i + 1)).map(PathBuf::from).unwrap_or_else(|| base.join("ama.toml"));
+        let cfg_path = args
+            .iter()
+            .position(|a| a == "--config")
+            .and_then(|i| args.get(i + 1))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| base.join("ama.toml"));
         let cfg = match micclean::config::Config::load_or_create(&cfg_path) {
             Ok(c) => c,
             Err(e) => {
@@ -69,7 +77,11 @@ fn main() {
         micclean::logger::init(&cfg.resolve(&b, &cfg.app.log_file), cfg!(debug_assertions));
         let preset = micclean::dsp::legacy_preset(&cfg);
         let mut vst = Default::default();
-        let mut bld = Builder { vst: &mut vst, vol_db: 0.0, base: &b };
+        let mut bld = Builder {
+            vst: &mut vst,
+            vol_db: 0.0,
+            base: &b,
+        };
         let (chain, _) = build_chain(&preset, &mut bld);
         let engine = match Engine::start(&cfg, &preset, chain) {
             Ok(e) => e,
@@ -95,11 +107,15 @@ fn main() {
     }
     let start_hidden = has("--tray");
     let base = micclean::config::data_dir();
-    let moved = app::move_old_data(&exe_dir(), &base);
-    let (mut cfg, cfg_path) = app::load_config(&base);
+    let moved = backend::storage::move_old_data(&exe_dir(), &base);
+    let (mut cfg, cfg_path) = backend::storage::load_config(&base);
     app::i18n::set(&cfg.app.language);
     micclean::logger::init(&cfg.resolve(&base, &cfg.app.log_file), cfg!(debug_assertions));
-    log!("AMA {} iniciando{}", env!("CARGO_PKG_VERSION"), if start_hidden { " na bandeja" } else { "" });
+    log!(
+        "AMA {} iniciando{}",
+        env!("CARGO_PKG_VERSION"),
+        if start_hidden { " na bandeja" } else { "" }
+    );
     if !moved.is_empty() {
         log!("movido de {} para {}: {}", exe_dir().display(), base.display(), moved.join(", "));
     }
@@ -111,16 +127,18 @@ fn main() {
             Err(e) => log!("preset '{}' não abriu: {e}", cfg.app.preset),
         }
     }
-    let preset = preset.or_else(|| store.list().first().and_then(|n| store.load(n).ok())).unwrap_or_else(|| {
-        let mut p = Preset::default_chain("Padrão");
-        for b in &mut p.blocks {
-            if let micclean::fx::chain::Kind::Denoise { atten_db, .. } = &mut b.kind {
-                *atten_db = cfg.denoise.atten_limit_db;
+    let preset = preset
+        .or_else(|| store.list().first().and_then(|n| store.load(n).ok()))
+        .unwrap_or_else(|| {
+            let mut p = Preset::default_chain("Padrão");
+            for b in &mut p.blocks {
+                if let micclean::fx::chain::Kind::Denoise { atten_db, .. } = &mut b.kind {
+                    *atten_db = cfg.denoise.atten_limit_db;
+                }
             }
-        }
-        let _ = store.save(&p);
-        p
-    });
+            let _ = store.save(&p);
+            p
+        });
     cfg.app.preset = preset.name.clone();
     let _ = cfg.save(&cfg_path);
     if cfg.app.autostart {
@@ -132,7 +150,11 @@ fn main() {
     let vol = std::thread::spawn(app::sys::master_volume_db).join().ok().flatten().unwrap_or(0.0);
     shared.vol_db.set(vol);
     let mut vst = Default::default();
-    let mut bld = Builder { vst: &mut vst, vol_db: vol, base: &base };
+    let mut bld = Builder {
+        vst: &mut vst,
+        vol_db: vol,
+        base: &base,
+    };
     let (chain, errs) = build_chain(&preset, &mut bld);
     for (id, e) in &errs {
         log!("bloco {id}: {e}");
@@ -147,23 +169,29 @@ fn main() {
     };
     {
         let (e, s) = (engine.clone(), shared.clone());
-        std::thread::Builder::new().name("ctl".into()).spawn(move || app::ctl_thread(e, s)).ok();
+        std::thread::Builder::new()
+            .name("ctl".into())
+            .spawn(move || {
+                micclean::audio::com_init();
+                let mut watcher = app::sys::VolWatcher::default();
+                backend::ctl_thread(e, s, || watcher.get());
+            })
+            .ok();
     }
 
-    let size = cfg.app.window;
-    let icon = egui::IconData { rgba: app::sys::icon_rgba(64), width: 64, height: 64 };
-    let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("AMA")
-            .with_inner_size([size[0].max(960.0), size[1].max(600.0)])
-            .with_min_inner_size([960.0, 600.0])
-            .with_icon(icon)
-            .with_visible(!start_hidden),
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
+    let boot = Boot {
+        cfg,
+        cfg_path,
+        base,
+        engine: engine.clone(),
+        shared: shared.clone(),
+        store,
+        preset,
+        vst,
+        errs,
+        start_hidden,
     };
-    let boot = Boot { cfg, cfg_path, base, engine: engine.clone(), shared: shared.clone(), store, preset, vst, errs, start_hidden };
-    let r = eframe::run_native("AMA", opts, Box::new(move |cc| Ok(Box::new(AmaApp::new(cc, boot)))));
+    let r = app::run(boot);
     if let Err(e) = r {
         log!("janela: {e}");
         message(&format!("A janela não abriu:\n{e}"));

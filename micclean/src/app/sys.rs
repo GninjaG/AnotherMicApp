@@ -4,8 +4,8 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use micclean::log;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -25,7 +25,10 @@ pub fn icon_rgba(n: u32) -> Vec<u8> {
     let s = n as f32 / 32.0;
     let k = 22.0 / 2.3;
     let w = 3.0;
-    let bars: Vec<(f32, f32, f32)> = super::theme::heart_bars().iter().map(|&(x, t, b)| (16.0 + x * k, 16.0 + t * k, 16.0 + b * k)).collect();
+    let bars: Vec<(f32, f32, f32)> = heart_bars()
+        .iter()
+        .map(|&(x, t, b)| (16.0 + x * k, 16.0 + t * k, 16.0 + b * k))
+        .collect();
     let ss = 4;
     for y in 0..n {
         for x in 0..n {
@@ -79,9 +82,8 @@ pub struct Sys {
 }
 
 impl Sys {
-    pub fn new(ctx: &egui::Context) -> Sys {
+    pub fn new() -> Sys {
         let (tx, rx) = channel();
-        let c = ctx.clone();
         let t = tx.clone();
         let hk_ids: Arc<Mutex<(u32, u32)>> = Default::default();
         let ids = hk_ids.clone();
@@ -98,10 +100,10 @@ impl Sys {
                 return;
             };
             let _ = t.send(ev);
-            c.request_repaint();
+            super::wake();
         }));
         let focus: Arc<(Mutex<(bool, bool)>, Condvar)> = Arc::new((Mutex::new((false, false)), Condvar::new()));
-        let (f, t, c) = (focus.clone(), tx.clone(), ctx.clone());
+        let (f, t) = (focus.clone(), tx.clone());
         std::thread::Builder::new()
             .name("focus".into())
             .spawn(move || {
@@ -125,7 +127,7 @@ impl Sys {
                                 if t.send(SysEv::Focus(exe)).is_err() {
                                     return;
                                 }
-                                c.request_repaint();
+                                super::wake();
                             }
                         }
                     }
@@ -140,7 +142,17 @@ impl Sys {
                 }
             })
             .ok();
-        Sys { rx, tx, tray: None, hk: GlobalHotKeyManager::new().ok(), hk_ids, hk_keys: vec![], preset_ids: None, hwnd: Default::default(), focus }
+        Sys {
+            rx,
+            tx,
+            tray: None,
+            hk: GlobalHotKeyManager::new().ok(),
+            hk_ids,
+            hk_keys: vec![],
+            preset_ids: None,
+            hwnd: Default::default(),
+            focus,
+        }
     }
 
     pub fn set_focus_watch(&self, on: bool) {
@@ -155,7 +167,7 @@ impl Sys {
         self.focus.1.notify_all();
     }
 
-    pub fn build_tray(&mut self, ctx: &egui::Context, presets: &[String], current: &str) {
+    pub fn build_tray(&mut self, presets: &[String], current: &str) {
         let menu = Menu::new();
         let open = MenuItem::new("", true, None);
         let mute = CheckMenuItem::new("", true, false, None);
@@ -170,13 +182,17 @@ impl Sys {
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&quit);
         let icon = Icon::from_rgba(icon_rgba(32), 32, 32).expect("icon");
-        let Ok(ti) = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("AMA").with_icon(icon).build() else {
+        let Ok(ti) = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_tooltip("AMA")
+            .with_icon(icon)
+            .build()
+        else {
             log!("bandeja indisponível");
             return;
         };
         let (oid, mid, bid, qid) = (open.id().clone(), mute.id().clone(), bypass.id().clone(), quit.id().clone());
         let tx = self.tx.clone();
-        let c = ctx.clone();
         let preset_ids: Arc<Mutex<Vec<(MenuId, String)>>> = Default::default();
         let hwnd = self.hwnd.clone();
         let pids = preset_ids.clone();
@@ -191,24 +207,40 @@ impl Sys {
             } else if e.id == qid {
                 Some(SysEv::Quit)
             } else {
-                pids.lock().unwrap().iter().find(|(i, _)| *i == e.id).map(|(_, n)| SysEv::Preset(n.clone()))
+                pids.lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(i, _)| *i == e.id)
+                    .map(|(_, n)| SysEv::Preset(n.clone()))
             };
             if let Some(ev) = ev {
                 let _ = tx.send(ev);
-                c.request_repaint();
+                super::wake();
             }
         }));
         let tx = self.tx.clone();
-        let c = ctx.clone();
         let hwnd = self.hwnd.clone();
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = e
+            {
                 raise(hwnd.load(Relaxed));
                 let _ = tx.send(SysEv::Show);
-                c.request_repaint();
+                super::wake();
             }
         }));
-        let mut t = Tray { _icon: ti, mute, bypass, presets: presets_m, open, quit, preset_items: vec![] };
+        let mut t = Tray {
+            _icon: ti,
+            mute,
+            bypass,
+            presets: presets_m,
+            open,
+            quit,
+            preset_items: vec![],
+        };
         t.set_texts();
         t.set_presets(presets, current, &preset_ids);
         self.preset_ids = Some(preset_ids);
@@ -229,7 +261,9 @@ impl Sys {
 
     /// (mutar, bypass). Retorna erro legível se algum atalho não registrou.
     pub fn set_hotkeys(&mut self, mute: &str, bypass: &str) -> Result<(), String> {
-        let Some(m) = self.hk.as_ref() else { return Err(t!("atalhos globais indisponíveis", "global hotkeys unavailable").into()) };
+        let Some(m) = self.hk.as_ref() else {
+            return Err(t!("atalhos globais indisponíveis", "global hotkeys unavailable").into());
+        };
         let _ = m.unregister_all(&self.hk_keys);
         self.hk_keys.clear();
         let mut ids = (0, 0);
@@ -241,13 +275,20 @@ impl Sys {
             match parse_hotkey(s) {
                 Some(hk) => match m.register(hk) {
                     Ok(()) => {
-                        if i == 0 { ids.0 = hk.id() } else { ids.1 = hk.id() }
+                        if i == 0 {
+                            ids.0 = hk.id()
+                        } else {
+                            ids.1 = hk.id()
+                        }
                         self.hk_keys.push(hk);
                     }
                     Err(e) => {
                         let e = e.to_string();
                         if e.contains("already registered") {
-                            err.push(tr!("{s} já está em uso por outro programa. Escolha outro atalho.", "{s} is already used by another program. Pick another hotkey."));
+                            err.push(tr!(
+                                "{s} já está em uso por outro programa. Escolha outro atalho.",
+                                "{s} is already used by another program. Pick another hotkey."
+                            ));
                         } else {
                             err.push(format!("{s}: {e}"));
                         }
@@ -301,7 +342,10 @@ pub fn parse_hotkey(s: &str) -> Option<HotKey> {
 
 fn key_code(k: &str) -> Option<Code> {
     use Code::*;
-    let letters = [KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ];
+    let letters = [
+        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU,
+        KeyV, KeyW, KeyX, KeyY, KeyZ,
+    ];
     let digits = [Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
     let f = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12];
     let b = k.as_bytes();
@@ -323,27 +367,6 @@ fn key_code(k: &str) -> Option<Code> {
         "pagedown" => Some(PageDown),
         _ => None,
     }
-}
-
-/// Texto do atalho a partir de uma tecla do egui (para capturar na tela de ajustes).
-pub fn format_hotkey(m: egui::Modifiers, key: egui::Key) -> Option<String> {
-    let name = key.name();
-    let ok = name.len() == 1 || (name.starts_with('F') && name.len() <= 3) || matches!(name, "Pause" | "Insert" | "Home" | "End" | "PageUp" | "PageDown");
-    if !ok || !(m.ctrl || m.alt || m.shift || name.starts_with('F')) {
-        return None;
-    }
-    let mut s = String::new();
-    if m.ctrl {
-        s.push_str("Ctrl+");
-    }
-    if m.alt {
-        s.push_str("Alt+");
-    }
-    if m.shift {
-        s.push_str("Shift+");
-    }
-    s.push_str(name);
-    Some(s)
 }
 
 fn startup_lnk() -> Option<PathBuf> {
@@ -411,9 +434,9 @@ impl VolWatcher {
     }
 }
 
-pub fn hwnd_of(cc: &eframe::CreationContext) -> Option<isize> {
+pub fn hwnd_of(cc: &slint::Window) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match cc.window_handle().ok()?.as_raw() {
+    match cc.window_handle().window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
         _ => None,
     }
@@ -457,7 +480,10 @@ pub fn window_programs() -> Vec<String> {
     unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
         unsafe {
             let v = &mut *(l.0 as *mut Vec<HWND>);
-            if IsWindowVisible(h).as_bool() && GetWindowTextLengthW(h) > 0 && GetWindow(h, GW_OWNER).map(|o| o.0.is_null()).unwrap_or(true) {
+            if IsWindowVisible(h).as_bool()
+                && GetWindowTextLengthW(h) > 0
+                && GetWindow(h, GW_OWNER).map(|o| o.0.is_null()).unwrap_or(true)
+            {
                 v.push(h);
             }
         }
@@ -467,14 +493,20 @@ pub fn window_programs() -> Vec<String> {
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut hs as *mut _ as isize));
     }
-    let own = std::env::current_exe().ok().and_then(|p| p.file_name().map(|f| f.to_string_lossy().to_lowercase()));
-    let mut v: Vec<String> = hs.into_iter().filter_map(exe_of_window).filter(|e| Some(e) != own.as_ref() && e != "explorer.exe" && e != "applicationframehost.exe" && e != "textinputhost.exe").collect();
+    let own = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|f| f.to_string_lossy().to_lowercase()));
+    let mut v: Vec<String> = hs
+        .into_iter()
+        .filter_map(exe_of_window)
+        .filter(|e| Some(e) != own.as_ref() && e != "explorer.exe" && e != "applicationframehost.exe" && e != "textinputhost.exe")
+        .collect();
     v.sort();
     v.dedup();
     v
 }
 
-/// Mostra a janela direto pelo Win32 (funciona mesmo com o egui parado enquanto oculto).
+/// Mostra a janela direto pelo Win32 (funciona mesmo com o Slint parado enquanto oculto).
 pub fn raise(h: isize) {
     if h == 0 {
         return;
@@ -490,20 +522,56 @@ pub fn raise(h: isize) {
     }
 }
 
-pub fn show_window(hwnd: isize, ctx: &egui::Context) {
-    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-    raise(hwnd);
-    ctx.request_repaint();
-}
-
 pub fn dark_title(hwnd: isize) {
     if hwnd != 0 {
         micclean::fx::vst::dark_title(windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void));
     }
 }
 
-pub fn hide_window(ctx: &egui::Context) {
-    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+pub fn heart_bars() -> &'static [(f32, f32, f32); 5] {
+    static B: std::sync::OnceLock<[(f32, f32, f32); 5]> = std::sync::OnceLock::new();
+    B.get_or_init(|| {
+        let mut out = [(0.0, 0.0, 0.0); 5];
+        for (k, o) in out.iter_mut().enumerate() {
+            let u = (k as f32 - 2.0) * 0.5;
+            let x = u * 0.92;
+            let inside = |y: f32| (x * x + y * y - 1.0).powi(3) - x * x * y * y * y <= 0.0;
+            let ys: Vec<f32> = (0..=400).map(|i| -1.2 + 2.6 * i as f32 / 400.0).filter(|&y| inside(y)).collect();
+            let (lo, hi) = (ys[0], ys[ys.len() - 1]);
+            *o = (x, -(hi - 0.12), -(lo - 0.12));
+        }
+        out
+    })
+}
+
+// A janela do Slint pode não existir na bandeja. A segunda instância sinaliza a primeira.
+pub struct ShowRequest(windows::Win32::Foundation::HANDLE);
+impl ShowRequest {
+    pub fn listen() -> Option<Self> {
+        use windows::Win32::System::Threading::CreateEventW;
+        unsafe {
+            CreateEventW(None, false, false, windows::core::w!("Local\\AMA_ShowWindow"))
+                .ok()
+                .map(Self)
+        }
+    }
+    pub fn signal() {
+        use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+        if let Ok(handle) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, windows::core::w!("Local\\AMA_ShowWindow")) } {
+            let event = Self(handle);
+            unsafe {
+                let _ = SetEvent(event.0);
+            }
+        }
+    }
+    pub fn take(&self) -> bool {
+        unsafe { windows::Win32::System::Threading::WaitForSingleObject(self.0, 0) == windows::Win32::Foundation::WAIT_OBJECT_0 }
+    }
+}
+impl Drop for ShowRequest {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
 }
