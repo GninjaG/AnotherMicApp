@@ -66,6 +66,9 @@ impl AmaApp {
     }
 
     fn reveal_tray(&self, menu: &TrayWindow, x: i32, y: i32) {
+        if self.popup.is_none() {
+            return;
+        }
         if let Some(h) = sys::hwnd_of(menu.window()) {
             position_menu(h, x, y);
             sys::raise(h);
@@ -110,9 +113,13 @@ impl AmaApp {
         }
     }
 
-    pub(super) fn dismiss_tray(&self) {
+    pub(super) fn dismiss_tray(&mut self) {
         let Some(menu) = &self.popup else { return };
         if !menu.get_opened() {
+            self.popup_timer.stop();
+            if let Some(menu) = self.popup.take() {
+                let _ = menu.hide();
+            }
             return;
         }
         menu.set_opened(false);

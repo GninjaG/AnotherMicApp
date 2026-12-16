@@ -344,12 +344,12 @@ impl Graph {
             match &b.kind {
                 Kind::Filter { p } => {
                     let g = if p.kind.has_gain() { p.gain } else { 0. };
-                    add(
-                        0,
-                        p.freq,
-                        g,
-                        format!("{} {} {g:+.1} dB  {:?} {:.2}", p.kind.label(), hz(p.freq), p.width_kind, p.width),
-                    )
+                    let tip = if p.kind.has_gain() {
+                        format!("{} {} {g:+.1} dB  {:?} {:.2}", p.kind.label(), hz(p.freq), p.width_kind, p.width)
+                    } else {
+                        format!("{} {}  {:?} {:.2}", p.kind.label(), hz(p.freq), p.width_kind, p.width)
+                    };
+                    add(0, p.freq, g, tip)
                 }
                 Kind::GraphicEq { nodes, .. } if sel == Some(b.id) => {
                     for (i, &(f, g)) in nodes.iter().enumerate() {
@@ -373,6 +373,13 @@ impl Graph {
         blocks: &mut [BlockCfg],
         sel: &mut Option<u32>,
     ) -> Option<(u32, bool)> {
+        if event == "up" {
+            self.drag = None;
+            return None;
+        }
+        if !x.is_finite() || !y.is_finite() || w <= 0. || h <= 0. {
+            return None;
+        }
         let near = self
             .handles
             .iter()
@@ -380,10 +387,6 @@ impl Graph {
             .filter(|v| v.1 < 11.)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|v| v.0);
-        if event == "up" {
-            self.drag = None;
-            return None;
-        }
         if event == "down" {
             self.drag = near;
             if let Some((id, _)) = near {

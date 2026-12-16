@@ -104,6 +104,7 @@ export component AmaWindow inherits Window {
     in property <bool> capturing;
     in property <float> progress: -1;
     callback hotkey(KeyEvent);
+    public function focus-keys() { keys.focus(); }
     out property <float> graph-width: dash.plot-width / 1px;
     in-out property <length> scroll-y <=> scroll.content-y;
     in-out property <length> split: 519px;
@@ -112,7 +113,16 @@ export component AmaWindow inherits Window {
     private property <length> offset: banner != "" ? 42px : 0px;
     forward-focus: keys;
     changed capturing => { if self.capturing {keys.focus();} }
+    changed modal => { if self.modal == "" {self.choosing = false;} }
     keys := FocusScope {
+        width: 100%; height: 100%;
+        capture-key-pressed(e) => {
+            if root.capturing {
+                if !e.repeat {root.hotkey(e);}
+                return accept;
+            }
+            return reject;
+        }
         key-pressed(e) => {
             if list.open {
                 if e.text == Key.Escape {root.close-list();}
@@ -121,12 +131,14 @@ export component AmaWindow inherits Window {
                 else if e.text == Key.Return && root.cursor >= 0 {root.select-item(root.cursor);}
                 return accept;
             }
-            if root.capturing {root.hotkey(e);return accept;}
+            if root.capturing {
+                if !e.repeat {root.hotkey(e);}
+                return accept;
+            }
             if e.text == Key.Escape {Theme.act("dismiss",-1,0,"");return accept;}
             if e.text == Key.Return && root.modal != "" { Theme.act("confirm",-1,0,""); return accept; }
             return reject;
         }
-    }
     if banner != "": Rectangle {
         y: 0; height: 42px; background: Theme.card;
         HorizontalLayout { padding: 6px; spacing: 8px;
@@ -231,5 +243,6 @@ export component AmaWindow inherits Window {
         width: min(root.width - 30px, msg.preferred-width + 38px); height: 42px; y: root.height - 64px;
         background: Theme.card; border-color: root.failed ? Theme.error : Theme.ok; border-width: 1px; border-radius: 10px;
         msg := Label { x: 14px; width: parent.width - 28px; text: root.toast; }
+    }
     }
 }

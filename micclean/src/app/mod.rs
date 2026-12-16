@@ -259,6 +259,9 @@ impl AmaApp {
 
     fn set_hidden(&mut self, hidden: bool) {
         if hidden {
+            if self.settings.capture.take().is_some() {
+                self.apply_hotkeys();
+            }
             self.hidden = true;
             self.sys.hwnd.store(0, Relaxed);
             if let Some(ui) = self.ui.take() {
@@ -430,6 +433,14 @@ impl AmaApp {
         let n = self.backend.spectrum(self.cfg.app.show_spectrum, &mut self.spec_tmp);
         if n > 0 {
             self.spec.get_or_insert_with(Spectrum::new).push(&self.spec_tmp[..n]);
+        } else if self.cfg.app.show_spectrum && !self.backend.stats().mic_ok.load(Relaxed) {
+            if let Some(s) = self.spec.as_mut() {
+                s.reset();
+            }
+            let mon = ui.global::<Monitor>();
+            if !mon.get_signal().is_empty() {
+                mon.set_signal(Default::default());
+            }
         }
         self.update_block_meters();
         self.display_levels(&ui, now, dt);

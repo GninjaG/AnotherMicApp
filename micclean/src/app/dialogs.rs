@@ -154,6 +154,9 @@ impl AmaApp {
                             r.preset = name.clone();
                         }
                     }
+                    if self.auto_from.as_deref() == Some(old.as_str()) {
+                        self.auto_from = Some(name.clone());
+                    }
                     self.cfg.app.preset = name;
                     self.dirty_cfg = true;
                     self.names = self.backend.store.list();
@@ -163,6 +166,9 @@ impl AmaApp {
         }
     }
     pub(super) fn close(&mut self) {
+        if self.settings.capture.take().is_some() {
+            self.apply_hotkeys();
+        }
         match self.cfg.app.on_close.as_str() {
             "sair" => self.quit(),
             "bandeja" if self.sys.tray.is_some() => self.to_tray(),
@@ -176,7 +182,11 @@ impl AmaApp {
     }
     pub(super) fn refresh_dialog(&mut self) {
         let ui = self.window();
-        ui.set_capturing(self.settings.capture.is_some());
+        let capturing = self.settings.capture.is_some();
+        ui.set_capturing(capturing);
+        if capturing {
+            ui.invoke_focus_keys();
+        }
         if self.wizard.probe.is_none() {
             ui.set_progress(-1.);
         }
@@ -251,7 +261,12 @@ impl AmaApp {
                 self.settings.refresh();
                 self.dialog = Some(Dialog::Settings);
             }
-            "confirm" => self.confirm(),
+            "confirm" => {
+                if !matches!(self.dialog, Some(Dialog::Name(..))) {
+                    return;
+                }
+                self.confirm();
+            }
             "name" => {
                 if let Some(Dialog::Name(_, s)) = &mut self.dialog {
                     *s = text.into();
@@ -266,7 +281,9 @@ impl AmaApp {
                 if matches!(self.dialog, Some(Dialog::Wizard)) {
                     self.finish_wizard();
                 }
-                self.settings.capture = None;
+                if self.settings.capture.take().is_some() {
+                    self.apply_hotkeys();
+                }
                 self.dialog = None;
             }
             "remember" => self.remember = v != 0.,

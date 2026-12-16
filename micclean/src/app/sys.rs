@@ -185,6 +185,14 @@ impl Sys {
         self.tray = Some(ti);
     }
 
+    pub fn suspend_hotkeys(&mut self) {
+        if let Some(m) = self.hk.as_ref() {
+            let _ = m.unregister_all(&self.hk_keys);
+        }
+        self.hk_keys.clear();
+        *self.hk_ids.lock().unwrap() = (0, 0);
+    }
+
     /// (mutar, bypass). Retorna erro legível se algum atalho não registrou.
     pub fn set_hotkeys(&mut self, mute: &str, bypass: &str) -> Result<(), String> {
         let Some(m) = self.hk.as_ref() else {
@@ -228,16 +236,41 @@ impl Sys {
     }
 }
 
+pub fn held_modifiers() -> (bool, bool, bool) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetKeyState(n_virt_key: i32) -> i16;
+    }
+    const VK_SHIFT: i32 = 0x10;
+    const VK_CONTROL: i32 = 0x11;
+    const VK_MENU: i32 = 0x12;
+    unsafe {
+        (
+            GetKeyState(VK_CONTROL) < 0,
+            GetKeyState(VK_MENU) < 0,
+            GetKeyState(VK_SHIFT) < 0,
+        )
+    }
+}
+
 pub fn parse_hotkey(s: &str) -> Option<HotKey> {
     let mut mods = Modifiers::empty();
     let mut code = None;
     for part in s.split('+').map(|p| p.trim()) {
+        if part.is_empty() {
+            return None;
+        }
         match part.to_ascii_lowercase().as_str() {
             "ctrl" | "control" => mods |= Modifiers::CONTROL,
             "alt" => mods |= Modifiers::ALT,
             "shift" => mods |= Modifiers::SHIFT,
             "win" | "super" => mods |= Modifiers::META,
-            k => code = key_code(k),
+            k => {
+                if code.is_some() {
+                    return None;
+                }
+                code = Some(key_code(k)?);
+            }
         }
     }
     Some(HotKey::new(Some(mods).filter(|m| !m.is_empty()), code?))
@@ -250,7 +283,9 @@ fn key_code(k: &str) -> Option<Code> {
         KeyV, KeyW, KeyX, KeyY, KeyZ,
     ];
     let digits = [Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
-    let f = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12];
+    let f = [
+        F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23, F24,
+    ];
     let b = k.as_bytes();
     if b.len() == 1 && b[0].is_ascii_lowercase() {
         return Some(letters[(b[0] - b'a') as usize]);
@@ -263,11 +298,32 @@ fn key_code(k: &str) -> Option<Code> {
     }
     match k {
         "pause" => Some(Pause),
-        "insert" => Some(Insert),
+        "insert" | "ins" => Some(Insert),
+        "delete" | "del" => Some(Delete),
         "home" => Some(Home),
         "end" => Some(End),
-        "pageup" => Some(PageUp),
-        "pagedown" => Some(PageDown),
+        "pageup" | "pgup" => Some(PageUp),
+        "pagedown" | "pgdn" => Some(PageDown),
+        "scrolllock" => Some(ScrollLock),
+        "printscreen" | "sysreq" => Some(PrintScreen),
+        "backspace" => Some(Backspace),
+        "space" => Some(Space),
+        "tab" => Some(Tab),
+        "up" | "uparrow" => Some(ArrowUp),
+        "down" | "downarrow" => Some(ArrowDown),
+        "left" | "leftarrow" => Some(ArrowLeft),
+        "right" | "rightarrow" => Some(ArrowRight),
+        "-" | "minus" => Some(Minus),
+        "=" | "equal" => Some(Equal),
+        "[" | "bracketleft" => Some(BracketLeft),
+        "]" | "bracketright" => Some(BracketRight),
+        "\\" | "backslash" => Some(Backslash),
+        ";" | "semicolon" => Some(Semicolon),
+        "'" | "quote" => Some(Quote),
+        "`" | "backquote" => Some(Backquote),
+        "," | "comma" => Some(Comma),
+        "." | "period" => Some(Period),
+        "/" | "slash" => Some(Slash),
         _ => None,
     }
 }
@@ -476,5 +532,24 @@ impl Drop for ShowRequest {
         unsafe {
             let _ = windows::Win32::Foundation::CloseHandle(self.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_hotkey;
+
+    #[test]
+    fn parse_hotkey_validates_keys_and_rejects_malformed() {
+        assert!(parse_hotkey("Ctrl+Alt+M").is_some());
+        assert!(parse_hotkey("Ctrl+Shift+1").is_some());
+        assert!(parse_hotkey("Pause").is_some());
+        assert!(parse_hotkey("F13").is_some());
+        assert!(parse_hotkey("Ctrl+Space").is_some());
+        assert!(parse_hotkey("Ctrl+=").is_some());
+        assert!(parse_hotkey("Ctrl+Foo+A").is_none());
+        assert!(parse_hotkey("Ctrl+A+B").is_none());
+        assert!(parse_hotkey("Ctrl+").is_none());
+        assert!(parse_hotkey("").is_none());
     }
 }

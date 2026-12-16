@@ -302,9 +302,11 @@ impl Dsp {
         }
         let (mut in_pk, mut in_sq) = (0.0f32, 0.0f64);
         for &v in &self.frame {
-            in_pk = in_pk.max(v.abs());
-            let vf = v as f64;
-            in_sq += vf * vf;
+            if v.is_finite() {
+                in_pk = in_pk.max(v.abs());
+                let vf = v as f64;
+                in_sq += vf * vf;
+            }
         }
         st.in_peak.fetch_max(in_pk.to_bits(), Relaxed);
         st.in_ms.set(in_sq / FRAME as f64);
@@ -678,6 +680,9 @@ fn stats_thread(st: Arc<Stats>, stop: Arc<AtomicBool>, wake: Arc<Wake>, interval
             let avg = s.saturating_sub(ls) as f64 / (f - lf) as f64 / 1e6;
             st.proc_ms_avg.set(avg);
             st.cpu_pct.set(avg / 10.0 * 100.0);
+        } else {
+            st.proc_ms_avg.set(0.0);
+            st.cpu_pct.set(0.0);
         }
         (lf, ls) = (f, s);
         if tick.elapsed() < Duration::from_secs(interval) {

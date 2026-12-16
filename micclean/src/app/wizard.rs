@@ -62,6 +62,9 @@ mod tests {
 
 impl AmaApp {
     pub(super) fn start_wizard(&mut self) {
+        if self.settings.capture.take().is_some() {
+            self.apply_hotkeys();
+        }
         self.settings.refresh();
         self.wizard = Wizard::default();
         self.wizard.scan(&self.cfg.devices.mic);
